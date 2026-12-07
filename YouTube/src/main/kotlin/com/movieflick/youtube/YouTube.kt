@@ -341,11 +341,13 @@ class YouTube : MainAPI() {
         AnimeSearchQuery("Hindi dubbed cartoon movie full movie", 0, true),
         AnimeSearchQuery("Hindi dubbed cartoon full episodes playlist", 0, false),
         AnimeSearchQuery("Hindi dubbed Pokémon complete series full episodes playlist", 0, false),
+        AnimeSearchQuery("Hindi dubbed Pokémon Horizons all seasons full episodes playlist", 0, false),
         AnimeSearchQuery("English dubbed anime movie full movie", 1, true),
         AnimeSearchQuery("English dubbed anime full season episodes playlist", 1, false),
         AnimeSearchQuery("English dubbed cartoon movie full movie", 1, true),
         AnimeSearchQuery("English dubbed cartoon full episodes playlist", 1, false),
         AnimeSearchQuery("English dubbed Pokémon complete series full episodes playlist", 1, false),
+        AnimeSearchQuery("English dubbed Pokémon Horizons all seasons full episodes playlist", 1, false),
         AnimeSearchQuery("anime movie full movie Japanese", 2, true),
         AnimeSearchQuery("anime full episodes playlist Japanese", 2, false),
         AnimeSearchQuery("animated cartoon movie full movie", 2, true),
@@ -1332,6 +1334,9 @@ class YouTube : MainAPI() {
 
     private fun officialPokemonSeasonNumber(value: String): Int? {
         val normalized = value.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
 
         // Official Pokémon TV numbering for the original mainline run.
         val officialSeasons = listOf(
@@ -1363,7 +1368,15 @@ class YouTube : MainAPI() {
         )
 
         return officialSeasons.firstNotNullOfOrNull { (season, aliases) ->
-            if (aliases.any { normalized.contains(it) }) season else null
+            if (
+                aliases.any { alias ->
+                    val normalizedAlias = alias
+                        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                    normalized.contains(normalizedAlias)
+                }
+            ) season else null
         }
     }
 
