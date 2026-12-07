@@ -24,8 +24,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.net.URLDecoder
 import java.net.URLEncoder
-import org.json.JSONObject
-import com.lagradost.nicehttp.RequestBodyTypes
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -1315,6 +1316,8 @@ class YouTube : MainAPI() {
     private val animeMetadataCache =
         ConcurrentHashMap<String, AniListAnimeMetadata>()
 
+    private val aniListObjectMapper = ObjectMapper()
+
     private val aniListRequestMutex = Mutex()
     @Volatile
     private var lastAniListRequestAt = 0L
@@ -1550,7 +1553,7 @@ class YouTube : MainAPI() {
         if (titles.isEmpty()) return emptyMap()
 
         val variableNames = titles.indices.map { "search$it" }
-        val variables = JSONObject()
+        val variables = aniListObjectMapper.createObjectNode()
         titles.forEachIndexed { index, title ->
             variables.put(variableNames[index], title)
         }
@@ -1564,7 +1567,7 @@ class YouTube : MainAPI() {
                 append(
                     """
                     q$index: Page(page: 1, perPage: 10) {
-                      media(search: $$variable, type: ANIME, sort: SEARCH_MATCH) {
+                      media(search: ${'$'}$variable, type: ANIME, sort: SEARCH_MATCH) {
                         id
                         title { english romaji native }
                         synonyms
@@ -1575,13 +1578,13 @@ class YouTube : MainAPI() {
                           edges {
                             relationType
                             node {
-                            id
-                            title { english romaji native }
-                            synonyms
-                            format
-                            seasonYear
-                            startDate { year month day }
-                          }
+                              id
+                              title { english romaji native }
+                              synonyms
+                              format
+                              seasonYear
+                              startDate { year month day }
+                            }
                           }
                         }
                       }
@@ -1592,11 +1595,12 @@ class YouTube : MainAPI() {
             append("}")
         }
 
-        val requestBody = JSONObject()
+        val requestPayload = aniListObjectMapper.createObjectNode()
             .put("query", query)
-            .put("variables", variables)
-            .toString()
-            .toRequestBody(RequestBodyTypes.JSON.toMediaTypeOrNull())
+            .set<ObjectNode>("variables", variables)
+
+        val requestBody = requestPayload.toString()
+            .toRequestBody("application/json".toMediaTypeOrNull())
 
         val response = runCatching {
             aniListRequestMutex.withLock {
@@ -1621,63 +1625,47 @@ class YouTube : MainAPI() {
         }.getOrNull() ?: return emptyMap()
 
         return runCatching {
-            val root = JSONObject(response.text)
-            val data = root.optJSONObject("data") ?: return@runCatching emptyMap()
+            val root = aniListObjectMapper.readTree(response.text)
+            val data = root.path("data")
+            if (data.isMissingNode || data.isNull) return@runCatching emptyMap()
 
             val resolved = linkedMapOf<String, AniListAnimeMetadata>()
 
             titles.forEachIndexed { index, searchTitle ->
-                val mediaItems = data
-                    .optJSONObject("q$index")
-                    ?.optJSONArray("media")
-                    ?: return@forEachIndexed
+                val mediaItems = data.path("q$index").path("media")
+                if (!mediaItems.isArray) return@forEachIndexed
 
                 var bestMetadata: AniListAnimeMetadata? = null
                 var bestScore = 0
 
-                for (mediaIndex in 0 until mediaItems.length()) {
-                    val media = mediaItems.optJSONObject(mediaIndex) ?: continue
-                    val id = media.optInt("id", 0)
+                for (media in mediaItems) {
+                    val id = media.path("id").asInt(0)
                     if (id <= 0) continue
 
-                    val titleObject = media.optJSONObject("title")
-                    val metadataTitles = mutableListOf<String>()
-                    listOf("english", "romaji", "native").forEach { field ->
-                        titleObject?.optString(field)
-                            ?.takeIf { !it.isNullOrBlank() && it != "null" }
-                            ?.let(metadataTitles::add)
-                    }
-
-                    val synonyms = media.optJSONArray("synonyms")
-                    if (synonyms != null) {
-                        for (synonymIndex in 0 until synonyms.length()) {
-                            synonyms.optString(synonymIndex)
-                                ?.takeIf { !it.isNullOrBlank() && it != "null" }
-                                ?.let(metadataTitles::add)
-                        }
-                    }
+                    val metadataTitles = readAniListTitles(
+                        media.path("title"),
+                        media.path("synonyms")
+                    )
 
                     val score = metadataMatchScore(searchTitle, metadataTitles)
                     if (score <= bestScore || score < ANILIST_MIN_TITLE_MATCH_SCORE) continue
 
-                    val startDate = media.optJSONObject("startDate")
+                    val startDate = media.path("startDate")
                     val prequelIds = linkedSetOf<Int>()
                     val sequelIds = linkedSetOf<Int>()
                     val relatedMedia = mutableListOf<AnimeRelatedMedia>()
-                    val edges = media
-                        .optJSONObject("relations")
-                        ?.optJSONArray("edges")
+                    val edges = media.path("relations").path("edges")
 
-                    if (edges != null) {
-                        for (edgeIndex in 0 until edges.length()) {
-                            val edge = edges.optJSONObject(edgeIndex) ?: continue
-                            val relationType = edge.optString("relationType")
+                    if (edges.isArray) {
+                        for (edge in edges) {
+                            val relationType = edge.path("relationType").asText("")
                             if (relationType !in setOf("PREQUEL", "SEQUEL")) continue
 
-                            val node = edge.optJSONObject("node") ?: continue
-                            val relatedId = node.optInt("id", 0)
-                            val relatedFormat = node.optString("format")
-                                .takeIf { it.isNotBlank() && it != "null" }
+                            val node = edge.path("node")
+                            val relatedId = node.path("id").asInt(0)
+                            val relatedFormat = node.path("format")
+                                .asText("")
+                                .takeIf { it.isNotBlank() }
                             if (relatedId <= 0 || !isAnimeSeasonFormat(relatedFormat)) {
                                 continue
                             }
@@ -1687,39 +1675,25 @@ class YouTube : MainAPI() {
                                 "SEQUEL" -> sequelIds.add(relatedId)
                             }
 
-                            val relatedTitles = mutableListOf<String>()
-                            val relatedTitleObject = node.optJSONObject("title")
-                            listOf("english", "romaji", "native").forEach { field ->
-                                relatedTitleObject?.optString(field)
-                                    ?.takeIf { !it.isNullOrBlank() && it != "null" }
-                                    ?.let(relatedTitles::add)
-                            }
-
-                            val relatedSynonyms = node.optJSONArray("synonyms")
-                            if (relatedSynonyms != null) {
-                                for (synonymIndex in 0 until relatedSynonyms.length()) {
-                                    relatedSynonyms.optString(synonymIndex)
-                                        ?.takeIf { !it.isNullOrBlank() && it != "null" }
-                                        ?.let(relatedTitles::add)
-                                }
-                            }
-
-                            val relatedStartDate = node.optJSONObject("startDate")
+                            val relatedStartDate = node.path("startDate")
                             relatedMedia.add(
                                 AnimeRelatedMedia(
                                     mediaId = relatedId,
                                     sourceMediaId = id,
-                                    titles = relatedTitles.distinct(),
+                                    titles = readAniListTitles(
+                                        node.path("title"),
+                                        node.path("synonyms")
+                                    ),
                                     relationType = relationType,
                                     format = relatedFormat,
-                                    seasonYear = node.optInt("seasonYear", 0)
+                                    seasonYear = node.path("seasonYear").asInt(0)
                                         .takeIf { it in 1900..2100 },
-                                    startYear = relatedStartDate?.optInt("year", 0)
-                                        ?.takeIf { it in 1900..2100 },
-                                    startMonth = relatedStartDate?.optInt("month", 0)
-                                        ?.takeIf { it in 1..12 },
-                                    startDay = relatedStartDate?.optInt("day", 0)
-                                        ?.takeIf { it in 1..31 }
+                                    startYear = relatedStartDate.path("year").asInt(0)
+                                        .takeIf { it in 1900..2100 },
+                                    startMonth = relatedStartDate.path("month").asInt(0)
+                                        .takeIf { it in 1..12 },
+                                    startDay = relatedStartDate.path("day").asInt(0)
+                                        .takeIf { it in 1..31 }
                                 )
                             )
                         }
@@ -1728,11 +1702,16 @@ class YouTube : MainAPI() {
                     bestMetadata = AniListAnimeMetadata(
                         mediaId = id,
                         titles = metadataTitles,
-                        format = media.optString("format").takeIf { it.isNotBlank() && it != "null" },
-                        seasonYear = media.optInt("seasonYear", 0).takeIf { it in 1900..2100 },
-                        startYear = startDate?.optInt("year", 0)?.takeIf { it in 1900..2100 },
-                        startMonth = startDate?.optInt("month", 0)?.takeIf { it in 1..12 },
-                        startDay = startDate?.optInt("day", 0)?.takeIf { it in 1..31 },
+                        format = media.path("format").asText("")
+                            .takeIf { it.isNotBlank() },
+                        seasonYear = media.path("seasonYear").asInt(0)
+                            .takeIf { it in 1900..2100 },
+                        startYear = startDate.path("year").asInt(0)
+                            .takeIf { it in 1900..2100 },
+                        startMonth = startDate.path("month").asInt(0)
+                            .takeIf { it in 1..12 },
+                        startDay = startDate.path("day").asInt(0)
+                            .takeIf { it in 1..31 },
                         prequelIds = prequelIds,
                         sequelIds = sequelIds,
                         relatedMedia = relatedMedia
@@ -1747,6 +1726,30 @@ class YouTube : MainAPI() {
 
             resolved
         }.getOrElse { emptyMap() }
+    }
+
+    private fun readAniListTitles(
+        titleObject: JsonNode,
+        synonymsNode: JsonNode
+    ): List<String> {
+        val titles = mutableListOf<String>()
+
+        listOf("english", "romaji", "native").forEach { field ->
+            val value = titleObject.path(field)
+                .takeIf { !it.isMissingNode && !it.isNull }
+                ?.asText()
+                ?.trim()
+            if (!value.isNullOrBlank()) titles.add(value)
+        }
+
+        if (synonymsNode.isArray) {
+            for (synonym in synonymsNode) {
+                val value = synonym.asText("").trim()
+                if (value.isNotBlank()) titles.add(value)
+            }
+        }
+
+        return titles.distinct()
     }
 
     private suspend fun enrichAnimePlaylistMetadata(
