@@ -1316,10 +1316,13 @@ class YouTube : MainAPI() {
             .replace(Regex("""(?i)\b(?:season|s)\s*[-:#]?\s*\d{1,2}\b"""), " ")
             .replace(Regex("""(?i)\b(?:part|cour|volume|vol\.?)\s*[-:#]?\s*\d{1,2}\b"""), " ")
             .replace(Regex("""(?i)\b(?:episode|episodes|ep)\s*\.?\s*\d+(?:\s*[-~–]\s*\d+)?\b"""), " ")
-            .replace(Regex("""(?i)\b(?:full|complete|all)\s+(?:anime|episodes?|season)\b"""), " ")
+            .replace(Regex("""(?i)\b(?:full|complete|all)\s+(?:anime|episodes?|season|movie|film)\b"""), " ")
             .replace(Regex("""(?i)\b(?:hindi|english|japanese|tamil|telugu|korean|bengali|bangla|dubbed|dub|subbed|sub)\b"""), " ")
-            .replace(Regex("""(?i)\b(?:official|playlist|full|series|anime|cartoon|episodes?)\b"""), " ")
-            .replace(Regex("""[|•:()[\]{}]+"""), " ")
+            .replace(Regex("""(?i)\b(?:official|playlist|full|series|anime|cartoon|episodes?|movie|film)\b"""), " ")
+            .replace(Regex("""[|•:(){}]+"""), " ")
+            .replace("[", " ")
+            .replace("]", " ")
+            .replace(Regex("""\s+the$""", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
             .ifBlank { value.trim() }
@@ -1402,7 +1405,7 @@ class YouTube : MainAPI() {
                     poster = poster,
                     languagePriority = language
                 )
-            }.distinctBy { it.season }.sortedBy { it.season }
+            }.distinctBy { it.season }.sortedByDescending { it.season }
 
             if (seasons.size < 2) null else AnimeSeriesPayload(title, seasons)
         } catch (_: Exception) {
@@ -1602,7 +1605,7 @@ class YouTube : MainAPI() {
                                 languagePriority = selected.languagePriority
                             )
                         }
-                        .sortedBy { it.season }
+                        .sortedByDescending { it.season }
 
                     if (selectedSeasons.size >= 2) {
                         val preferred = selectedSeasons.minByOrNull {
@@ -1838,7 +1841,7 @@ class YouTube : MainAPI() {
         val episodes = mutableListOf<Episode>()
         val seenEpisodeUrls = mutableSetOf<String>()
 
-        for (seasonSource in payload.seasons.sortedBy { it.season }) {
+        for (seasonSource in payload.seasons.sortedByDescending { it.season }) {
             val extractor = service.getPlaylistExtractor(seasonSource.url)
             extractor.fetchPage()
 
@@ -1846,6 +1849,7 @@ class YouTube : MainAPI() {
             var pagesLoaded = 1
             val maxPages = 25
             var seasonEpisodeIndex = 0
+            val seasonEpisodes = mutableListOf<Pair<Int, Episode>>()
 
             fun appendSeasonPage() {
                 for (item in page.items) {
@@ -1862,8 +1866,8 @@ class YouTube : MainAPI() {
                         ?.toIntOrNull()
                         ?: seasonEpisodeIndex
 
-                    episodes.add(
-                        newEpisode(episodeUrl) {
+                    seasonEpisodes.add(
+                        episodeNumber to newEpisode(episodeUrl) {
                             name = title.ifBlank { "Episode $episodeNumber" }
                             season = seasonSource.season
                             episode = episodeNumber
@@ -1881,6 +1885,10 @@ class YouTube : MainAPI() {
                 appendSeasonPage()
                 pagesLoaded++
             }
+
+            // Keep the latest season first in the season selector, but episodes
+            // inside each selected season remain in ascending episode order.
+            episodes.addAll(seasonEpisodes.sortedBy { it.first }.map { it.second })
         }
 
         if (episodes.isEmpty()) {
@@ -1894,8 +1902,7 @@ class YouTube : MainAPI() {
             episodes
         ) {
             posterUrl = payload.seasons
-                .sortedBy { it.season }
-                .firstOrNull()
+                .maxByOrNull { it.season }
                 ?.poster
             tags = listOf("Anime", "YouTube")
         }
