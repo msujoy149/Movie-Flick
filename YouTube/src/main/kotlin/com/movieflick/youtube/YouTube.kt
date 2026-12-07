@@ -1912,17 +1912,25 @@ class YouTube : MainAPI() {
                 normalizeAnimeMetadataLookupKey(candidate.title)
             ] ?: return@map candidate
 
+            // A related media ID obtained from an explicit AniList relation is
+            // authoritative. Do not replace it with a weaker title-search match.
+            if (candidate.mediaId != null && candidate.mediaId != metadata.mediaId) {
+                return@map candidate
+            }
+
             candidate.copy(
-                mediaId = metadata.mediaId,
-                prequelIds = metadata.prequelIds,
-                sequelIds = metadata.sequelIds,
-                relatedMedia = metadata.relatedMedia,
-                mediaFormat = metadata.format,
-                seasonYear = metadata.seasonYear,
-                startYear = metadata.startYear,
-                startMonth = metadata.startMonth,
-                startDay = metadata.startDay,
-                canonicalTitle = metadata.titles.firstOrNull()
+                mediaId = candidate.mediaId ?: metadata.mediaId,
+                prequelIds = metadata.prequelIds + candidate.prequelIds,
+                sequelIds = metadata.sequelIds + candidate.sequelIds,
+                relatedMedia = (candidate.relatedMedia + metadata.relatedMedia)
+                    .distinctBy { it.mediaId },
+                mediaFormat = candidate.mediaFormat ?: metadata.format,
+                seasonYear = candidate.seasonYear ?: metadata.seasonYear,
+                startYear = candidate.startYear ?: metadata.startYear,
+                startMonth = candidate.startMonth ?: metadata.startMonth,
+                startDay = candidate.startDay ?: metadata.startDay,
+                canonicalTitle = candidate.canonicalTitle
+                    ?: metadata.titles.firstOrNull()
             )
         }
     }
