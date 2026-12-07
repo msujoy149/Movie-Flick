@@ -2202,10 +2202,12 @@ class YouTube : MainAPI() {
     private fun animePlaylistSeasonIdentity(
         candidate: AnimePlaylistCandidate
     ): String {
-        candidate.mediaId?.let { return "media:$it" }
+        // An explicit season/part label is more specific than a broad AniList
+        // search result that may resolve multiple playlist labels to one Media ID.
         candidate.seasonNumber?.let {
             return "series:${candidate.seriesKey}:season:$it"
         }
+        candidate.mediaId?.let { return "media:$it" }
         return "playlist:${candidate.url}"
     }
 
