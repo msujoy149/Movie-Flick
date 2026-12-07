@@ -1788,6 +1788,156 @@ class YouTube : MainAPI() {
         }
     }
 
+    private suspend fun discoverRelatedAnimePlaylists(
+        seedCandidates: List<AnimePlaylistCandidate>
+    ): List<AnimePlaylistCandidate> {
+        if (seedCandidates.isEmpty()) return emptyList()
+
+        val discovered = linkedMapOf<String, AnimePlaylistCandidate>()
+        val knownPlaylistUrls = seedCandidates.map { it.url }.toMutableSet()
+        val knownMediaIds = seedCandidates.mapNotNull { it.mediaId }.toMutableSet()
+        var frontier = seedCandidates
+
+        repeat(ANILIST_MAX_SEASON_HOPS) {
+            val relatedTargets = frontier
+                .flatMap { it.relatedMedia }
+                .filter { isAnimeSeasonFormat(it.format) }
+                .filter { it.titles.any { title -> title.isNotBlank() } }
+                .distinctBy { it.mediaId }
+                .filter { knownMediaIds.add(it.mediaId) }
+                .take(ANILIST_MAX_RELATED_MEDIA_PER_HOP)
+
+            if (relatedTargets.isEmpty()) return discovered.values.toList()
+
+            val queryJobs = mutableListOf<Pair<AnimeRelatedMedia, AnimeSearchQuery>>()
+
+            for (target in relatedTargets) {
+                val searchTitle = target.titles.firstOrNull { it.isNotBlank() } ?: continue
+
+                queryJobs.add(
+                    target to AnimeSearchQuery(
+                        "Hindi dubbed \"$searchTitle\" full episodes playlist",
+                        0,
+                        false
+                    )
+                )
+                queryJobs.add(
+                    target to AnimeSearchQuery(
+                        "English dubbed \"$searchTitle\" full episodes playlist",
+                        1,
+                        false
+                    )
+                )
+                queryJobs.add(
+                    target to AnimeSearchQuery(
+                        "\"$searchTitle\" anime full episodes playlist",
+                        2,
+                        false
+                    )
+                )
+            }
+
+            val uniqueJobs = queryJobs.distinctBy {
+                it.second.query.lowercase()
+            }
+
+            if (uniqueJobs.isEmpty()) return discovered.values.toList()
+
+            val searchResults = fetchSearchItemsInBatches(
+                uniqueJobs.map { it.second.query },
+                batchSize = 5,
+                fastMode = false,
+                continuationSection = null
+            )
+
+            val newCandidates = mutableListOf<AnimePlaylistCandidate>()
+
+            for (jobIndex in uniqueJobs.indices) {
+                val target = uniqueJobs[jobIndex].first
+                val query = uniqueJobs[jobIndex].second
+                val items = searchResults.getOrNull(jobIndex).orEmpty()
+
+                for (item in items) {
+                    val playlist = item as? PlaylistInfoItem ?: continue
+                    val title = playlist.name?.trim().orEmpty()
+                    val url = playlist.url?.trim().orEmpty()
+                    val uploader = playlist.uploaderName?.trim().orEmpty()
+
+                    if (title.isBlank() || url.isBlank()) continue
+                    if (url in knownPlaylistUrls) continue
+                    if (!url.contains("playlist?list=", ignoreCase = true)) continue
+                    if (!isAnimeCandidate(title, uploader)) continue
+
+                    val normalizedResultTitle = animeSeriesDisplayTitle(title)
+                    val matchScore = target.titles.maxOfOrNull { metadataTitle ->
+                        metadataMatchScore(
+                            normalizedResultTitle,
+                            listOf(metadataTitle)
+                        )
+                    } ?: 0
+
+                    if (matchScore < ANILIST_MIN_TITLE_MATCH_SCORE) continue
+
+                    knownPlaylistUrls.add(url)
+                    val canonicalTitle = target.titles.firstOrNull { it.isNotBlank() }
+                        ?: normalizedResultTitle
+                    val prequelIds = if (target.relationType == "SEQUEL") {
+                        setOf(target.sourceMediaId)
+                    } else {
+                        emptySet()
+                    }
+                    val sequelIds = if (target.relationType == "PREQUEL") {
+                        setOf(target.sourceMediaId)
+                    } else {
+                        emptySet()
+                    }
+
+                    newCandidates.add(
+                        AnimePlaylistCandidate(
+                            title = title,
+                            url = url,
+                            poster = playlist.thumbnails.lastOrNull()?.url,
+                            uploader = uploader,
+                            languagePriority = animeLanguagePriority(
+                                title,
+                                uploader,
+                                query.languagePriority
+                            ),
+                            seasonNumber = extractAnimeSeasonNumber(title),
+                            seriesTitle = canonicalTitle,
+                            seriesKey = normalizeAnimeSeriesKey(canonicalTitle),
+                            uploaderUrl = playlist.uploaderUrl,
+                            uploaderVerified = playlist.isUploaderVerified,
+                            streamCount = playlist.streamCount,
+                            mediaId = target.mediaId,
+                            prequelIds = prequelIds,
+                            sequelIds = sequelIds,
+                            mediaFormat = target.format,
+                            seasonYear = target.seasonYear,
+                            startYear = target.startYear,
+                            startMonth = target.startMonth,
+                            startDay = target.startDay,
+                            canonicalTitle = canonicalTitle
+                        )
+                    )
+                }
+            }
+
+            if (newCandidates.isEmpty()) return discovered.values.toList()
+
+            val enrichedNext = enrichAnimePlaylistMetadata(
+                newCandidates.distinctBy { it.url }
+            )
+
+            enrichedNext.forEach { candidate ->
+                discovered[candidate.url] = candidate
+            }
+            frontier = enrichedNext
+        }
+
+        return discovered.values.toList()
+    }
+
     private suspend fun getAnimePage(
         page: Int
     ): HomePageResponse {
