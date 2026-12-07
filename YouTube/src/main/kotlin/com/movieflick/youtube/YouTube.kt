@@ -1231,6 +1231,7 @@ class YouTube : MainAPI() {
 
     private data class AnimeRelatedMedia(
         val mediaId: Int,
+        val sourceMediaId: Int,
         val titles: List<String>,
         val relationType: String,
         val format: String?,
@@ -1707,6 +1708,7 @@ class YouTube : MainAPI() {
                             relatedMedia.add(
                                 AnimeRelatedMedia(
                                     mediaId = relatedId,
+                                    sourceMediaId = id,
                                     titles = relatedTitles.distinct(),
                                     relationType = relationType,
                                     format = relatedFormat,
