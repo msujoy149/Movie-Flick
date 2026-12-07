@@ -2,6 +2,9 @@ package com.movieflick.youtube
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import com.lagradost.nicehttp.RequestBodyTypes
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.kiosk.KioskExtractor
@@ -27,8 +30,6 @@ import java.net.URLEncoder
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody.Companion.toRequestBody
 
 class YouTube : MainAPI() {
 
@@ -1271,16 +1272,7 @@ class YouTube : MainAPI() {
         val title: String,
         val url: String,
         val poster: String?,
-        val languagePriority: Int,
-        val mediaId: Int? = null,
-        val mediaFormat: String? = null,
-        val seasonYear: Int? = null,
-        val startYear: Int? = null,
-        val startMonth: Int? = null,
-        val startDay: Int? = null,
-        val prequelIds: Set<Int> = emptySet(),
-        val sequelIds: Set<Int> = emptySet(),
-        val relatedMedia: List<AnimeRelatedMedia> = emptyList()
+        val languagePriority: Int
     )
 
     private data class AniListAnimeMetadata(
@@ -1440,16 +1432,7 @@ class YouTube : MainAPI() {
                     URLEncoder.encode(season.title, "UTF-8"),
                     URLEncoder.encode(season.url, "UTF-8"),
                     URLEncoder.encode(season.poster.orEmpty(), "UTF-8"),
-                    season.languagePriority.toString(),
-                    season.mediaId?.toString().orEmpty(),
-                    URLEncoder.encode(season.mediaFormat.orEmpty(), "UTF-8"),
-                    season.seasonYear?.toString().orEmpty(),
-                    season.startYear?.toString().orEmpty(),
-                    season.startMonth?.toString().orEmpty(),
-                    season.startDay?.toString().orEmpty(),
-                    season.prequelIds.sorted().joinToString(","),
-                    season.sequelIds.sorted().joinToString(","),
-                    encodeAnimeRelatedMedia(season.relatedMedia)
+                    season.languagePriority.toString()
                 ).joinToString("\t")
             )
         }
@@ -1458,74 +1441,19 @@ class YouTube : MainAPI() {
             URLEncoder.encode(lines.joinToString("\n"), "UTF-8")
     }
 
-    private fun encodeAnimeRelatedMedia(
-        related: List<AnimeRelatedMedia>
-    ): String {
-        if (related.isEmpty()) return ""
-
-        val encodedRows = related.map { item ->
-            listOf(
-                item.mediaId.toString(),
-                item.sourceMediaId.toString(),
-                item.relationType,
-                URLEncoder.encode(item.format.orEmpty(), "UTF-8"),
-                item.seasonYear?.toString().orEmpty(),
-                item.startYear?.toString().orEmpty(),
-                item.startMonth?.toString().orEmpty(),
-                item.startDay?.toString().orEmpty(),
-                item.titles.map { URLEncoder.encode(it, "UTF-8") }
-                    .joinToString(",")
-            ).joinToString("|")
-        }
-
-        return URLEncoder.encode(encodedRows.joinToString(";"), "UTF-8")
-    }
-
-    private fun decodeAnimeRelatedMedia(
-        encoded: String?
-    ): List<AnimeRelatedMedia> {
-        if (encoded.isNullOrBlank()) return emptyList()
-
-        return runCatching {
-            val raw = URLDecoder.decode(encoded, "UTF-8")
-            raw.split(";").mapNotNull { row ->
-                val fields = row.split("|")
-                if (fields.size < 9) return@mapNotNull null
-
-                val mediaId = fields[0].toIntOrNull() ?: return@mapNotNull null
-                val sourceMediaId = fields[1].toIntOrNull() ?: return@mapNotNull null
-                val titles = fields[8]
-                    .split(",")
-                    .filter { it.isNotBlank() }
-                    .map { URLDecoder.decode(it, "UTF-8") }
-
-                AnimeRelatedMedia(
-                    mediaId = mediaId,
-                    sourceMediaId = sourceMediaId,
-                    titles = titles,
-                    relationType = fields[2],
-                    format = URLDecoder.decode(fields[3], "UTF-8")
-                        .takeIf { it.isNotBlank() },
-                    seasonYear = fields[4].toIntOrNull(),
-                    startYear = fields[5].toIntOrNull(),
-                    startMonth = fields[6].toIntOrNull(),
-                    startDay = fields[7].toIntOrNull()
-                )
-            }
-        }.getOrElse { emptyList() }
-    }
-
     private fun decodeAnimeSeriesUrl(
         url: String
     ): AnimeSeriesPayload? {
         return try {
-            if (!url.startsWith(ANIME_SERIES_URL_PREFIX)) return null
+            val rawUrl = url.trim()
+            val internalUrlIndex = rawUrl.indexOf(ANIME_SERIES_URL_PREFIX)
+            if (internalUrlIndex < 0) return null
 
-            val raw = URLDecoder.decode(
-                url.removePrefix(ANIME_SERIES_URL_PREFIX),
-                "UTF-8"
-            )
+            val encodedPayload = rawUrl.substring(
+                internalUrlIndex + ANIME_SERIES_URL_PREFIX.length
+            ).substringBefore("?").substringBefore("#")
 
+            val raw = URLDecoder.decode(encodedPayload, "UTF-8")
             val lines = raw.split("\n")
             val title = URLDecoder.decode(
                 lines.firstOrNull().orEmpty(),
@@ -1533,18 +1461,6 @@ class YouTube : MainAPI() {
             ).trim()
 
             if (title.isBlank()) return null
-
-            fun parseOptionalInt(fields: List<String>, index: Int): Int? =
-                fields.getOrNull(index)
-                    ?.takeIf { it.isNotBlank() }
-                    ?.toIntOrNull()
-
-            fun parseIds(fields: List<String>, index: Int): Set<Int> =
-                fields.getOrNull(index)
-                    .orEmpty()
-                    .split(",")
-                    .mapNotNull { it.toIntOrNull() }
-                    .toSet()
 
             val seasons = lines.drop(1).mapNotNull { line ->
                 val fields = line.split("\t")
@@ -1569,18 +1485,7 @@ class YouTube : MainAPI() {
                     title = seasonTitle,
                     url = playlistUrl,
                     poster = poster,
-                    languagePriority = language,
-                    mediaId = parseOptionalInt(fields, 5),
-                    mediaFormat = fields.getOrNull(6)
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { URLDecoder.decode(it, "UTF-8") },
-                    seasonYear = parseOptionalInt(fields, 7),
-                    startYear = parseOptionalInt(fields, 8),
-                    startMonth = parseOptionalInt(fields, 9),
-                    startDay = parseOptionalInt(fields, 10),
-                    prequelIds = parseIds(fields, 11),
-                    sequelIds = parseIds(fields, 12),
-                    relatedMedia = decodeAnimeRelatedMedia(fields.getOrNull(13))
+                    languagePriority = language
                 )
             }.distinctBy { it.season }.sortedBy { it.season }
 
@@ -2446,16 +2351,7 @@ class YouTube : MainAPI() {
                         title = candidate.title,
                         url = candidate.url,
                         poster = candidate.poster,
-                        languagePriority = candidate.languagePriority,
-                        mediaId = candidate.mediaId,
-                        mediaFormat = candidate.mediaFormat,
-                        seasonYear = candidate.seasonYear,
-                        startYear = candidate.startYear,
-                        startMonth = candidate.startMonth,
-                        startDay = candidate.startDay,
-                        prequelIds = candidate.prequelIds,
-                        sequelIds = candidate.sequelIds,
-                        relatedMedia = candidate.relatedMedia
+                        languagePriority = candidate.languagePriority
                     )
                 }
 
@@ -2496,7 +2392,8 @@ class YouTube : MainAPI() {
                         response = newTvSeriesSearchResponse(
                             latest.title,
                             rootUrl,
-                            TvType.TvSeries
+                            TvType.TvSeries,
+                            fix = false
                         ) {
                             posterUrl = latest.poster
                         },
@@ -2607,15 +2504,6 @@ class YouTube : MainAPI() {
                             seasonNumber = season.season,
                             seriesTitle = seriesTitle,
                             seriesKey = seriesKey,
-                            mediaId = season.mediaId,
-                            prequelIds = season.prequelIds,
-                            sequelIds = season.sequelIds,
-                            relatedMedia = season.relatedMedia,
-                            mediaFormat = season.mediaFormat,
-                            seasonYear = season.seasonYear,
-                            startYear = season.startYear,
-                            startMonth = season.startMonth,
-                            startDay = season.startDay,
                             canonicalTitle = seriesTitle
                         )
                     )
@@ -2806,23 +2694,25 @@ class YouTube : MainAPI() {
             ?: throw RuntimeException("Invalid Anime season collection")
 
         val episodes = mutableListOf<Episode>()
-        val seenEpisodeUrls = mutableSetOf<String>()
+        val seenEpisodeIds = mutableSetOf<String>()
 
         for (seasonSource in payload.seasons.sortedBy { it.season }) {
-            val displaySeasonNumber = seasonSource.season
             val extractor = service.getPlaylistExtractor(seasonSource.url)
             extractor.fetchPage()
 
             var page = extractor.getInitialPage()
-            var pagesLoaded = 1
-            val maxPages = 25
             var seasonEpisodeIndex = 0
             val seasonEpisodes = mutableListOf<Pair<Int, Episode>>()
 
-            fun appendSeasonPage() {
+            fun appendSeasonPage(): Int {
+                var added = 0
                 for (item in page.items) {
-                    val episodeUrl = item.url?.trim().orEmpty()
-                    if (episodeUrl.isBlank() || !seenEpisodeUrls.add(episodeUrl)) continue
+                    val itemUrl = item.url?.trim().orEmpty()
+                    if (itemUrl.isBlank()) continue
+
+                    val normalizedUrl = canonicalYouTubeUrl(itemUrl)
+                    val videoId = videoIdFromUrl(normalizedUrl) ?: normalizedUrl
+                    if (!seenEpisodeIds.add(videoId)) continue
 
                     seasonEpisodeIndex++
                     val title = item.name?.trim().orEmpty()
@@ -2835,27 +2725,36 @@ class YouTube : MainAPI() {
                         ?: seasonEpisodeIndex
 
                     seasonEpisodes.add(
-                        episodeNumber to newEpisode(episodeUrl) {
+                        episodeNumber to newEpisode(normalizedUrl) {
                             name = title.ifBlank { "Episode $episodeNumber" }
-                            season = displaySeasonNumber
+                            season = seasonSource.season
                             episode = episodeNumber
                             posterUrl = item.thumbnails.lastOrNull()?.url
                                 ?: seasonSource.poster
                         }
                     )
+                    added++
                 }
+                return added
             }
 
             appendSeasonPage()
 
-            while (page.hasNextPage() && pagesLoaded < maxPages) {
-                page = extractor.getPage(page.nextPage)
-                appendSeasonPage()
-                pagesLoaded++
+            while (page.hasNextPage()) {
+                val nextPage = runCatching {
+                    extractor.getPage(page.nextPage)
+                }.getOrNull() ?: break
+
+                page = nextPage
+                val added = appendSeasonPage()
+                if (added == 0) break
             }
 
-            // Episodes remain in ascending order inside their chronological season.
-            episodes.addAll(seasonEpisodes.sortedBy { it.first }.map { it.second })
+            episodes.addAll(
+                seasonEpisodes
+                    .sortedBy { it.first }
+                    .map { it.second }
+            )
         }
 
         if (episodes.isEmpty()) {
@@ -3014,6 +2913,14 @@ class YouTube : MainAPI() {
         const val ANILIST_MIN_TITLE_MATCH_SCORE = 80
         const val ANILIST_MAX_SEASON_HOPS = 3
         const val ANILIST_MAX_RELATED_MEDIA_PER_HOP = 8
+
+        const val WEB_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/131.0.0.0 Safari/537.36"
+
+        const val TVHTML5_USER_AGENT =
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
 
         // Starts the four heavy home sections together only after the first
         // visible home content has had a chance to render.
@@ -6810,7 +6717,7 @@ class YouTube : MainAPI() {
         url: String
     ): LoadResponse {
 
-        if (url.startsWith(ANIME_SERIES_URL_PREFIX)) {
+        if (url.contains(ANIME_SERIES_URL_PREFIX)) {
             return loadGroupedAnimeSeries(url)
         }
 
@@ -6912,80 +6819,66 @@ class YouTube : MainAPI() {
     private suspend fun loadVideo(
         url: String
     ): LoadResponse {
-
-        val extractor =
-            service.getStreamExtractor(
-                url
-            )
-
+        val extractor = service.getStreamExtractor(url)
         extractor.fetchPage()
 
-        val info =
-            StreamInfo.getInfo(
-                extractor
-            )
+        val title = runCatching { extractor.name }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "YouTube Video"
 
-        val isLive =
-            info.streamType
-                ?.name
-                ?.contains(
-                    "LIVE"
-                ) == true
+        val isLive = runCatching {
+            extractor.streamType.name.contains("LIVE", ignoreCase = true)
+        }.getOrDefault(false)
+
+        val description = runCatching {
+            extractor.description.content.toString()
+        }.getOrDefault("")
+
+        val poster = runCatching {
+            extractor.thumbnails.lastOrNull()?.url
+        }.getOrNull()
+
+        val durationSeconds = runCatching {
+            extractor.length
+        }.getOrDefault(0L)
+
+        val uploader = runCatching {
+            extractor.uploaderName
+        }.getOrDefault("")
+
+        val uploaderAvatar = runCatching {
+            extractor.uploaderAvatars.lastOrNull()?.url
+        }.getOrNull().orEmpty()
+
+        val tags = runCatching {
+            extractor.tags.take(5).toList()
+        }.getOrNull()
 
         return newMovieLoadResponse(
-            info.name,
+            title,
             url,
-            if (isLive) {
-                TvType.Live
-            } else {
-                TvType.Others
-            },
+            if (isLive) TvType.Live else TvType.Others,
             url
         ) {
+            plot = description
+            posterUrl = poster
 
-            plot =
-                info.description
-                    .content
-                    .toString()
-
-            posterUrl =
-                info.thumbnails
-                    .lastOrNull()
-                    ?.url
-
-            if (
-                info.duration > 0
-            ) {
-
-                duration =
-                    info.duration
-                        .toInt()
+            if (durationSeconds > 0L) {
+                duration = durationSeconds
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
             }
 
-            info.uploaderName
-                ?.takeIf {
-                    it.isNotBlank()
-                }
-                ?.let { uploader ->
+            if (uploader.isNotBlank()) {
+                actors = listOf(
+                    ActorData(
+                        Actor(uploader, uploaderAvatar)
+                    )
+                )
+            }
 
-                    actors =
-                        listOf(
-                            ActorData(
-                                Actor(
-                                    uploader,
-                                    info.uploaderAvatars
-                                        .lastOrNull()
-                                        ?.url
-                                        ?: ""
-                                )
-                            )
-                        )
-                }
-
-            tags =
-                info.tags
-                    ?.take(5)
-                    ?.toList()
+            this.tags = tags
         }
     }
 
@@ -7144,102 +7037,60 @@ class YouTube : MainAPI() {
     private suspend fun loadPlaylist(
         url: String
     ): LoadResponse {
-
-        val extractor =
-            service.getPlaylistExtractor(
-                url
-            )
-
+        val extractor = service.getPlaylistExtractor(url)
         extractor.fetchPage()
 
-        val playlistName =
-            extractor.name
-
-        val playlistDescription =
-            extractor.description
-                .content
-                .toString()
-
-        val playlistThumbnail =
-            extractor.thumbnails
-                .lastOrNull()
-                ?.url
-
-        val uploaderName =
+        val playlistName = extractor.name
+        val playlistDescription = runCatching {
+            extractor.description.content.toString()
+        }.getOrDefault("")
+        val playlistThumbnail = runCatching {
+            extractor.thumbnails.lastOrNull()?.url
+        }.getOrNull()
+        val uploaderName = runCatching {
             extractor.uploaderName
+        }.getOrDefault("")
 
-        val episodes =
-            mutableListOf<Episode>()
+        val episodes = mutableListOf<Episode>()
+        val seenVideoIds = mutableSetOf<String>()
 
-        /*
-         * First playlist page.
-         */
+        fun appendPageItems(items: List<StreamInfoItem>): Int {
+            var added = 0
+            for (item in items) {
+                val itemUrl = item.url?.trim().orEmpty()
+                if (itemUrl.isBlank()) continue
 
-        var page =
-            extractor.getInitialPage()
+                val normalizedUrl = canonicalYouTubeUrl(itemUrl)
+                val key = videoIdFromUrl(normalizedUrl) ?: normalizedUrl
+                if (!seenVideoIds.add(key)) continue
 
-        episodes.addAll(
-            page.items.map { item ->
-
-                newEpisode(
-                    item.url
-                ) {
-
-                    name =
-                        item.name
-
-                    posterUrl =
-                        item.thumbnails
-                            .lastOrNull()
-                            ?.url
-                }
-            }
-        )
-
-        /*
-         * Additional playlist pages.
-         */
-
-        var pagesLoaded =
-            1
-
-        /*
-         * Up to 25 pages so long playlists can expose
-         * many episodes.
-         */
-
-        val maxPages =
-            25
-
-        while (
-            page.hasNextPage() &&
-            pagesLoaded < maxPages
-        ) {
-
-            page =
-                extractor.getPage(
-                    page.nextPage
-                )
-
-            episodes.addAll(
-                page.items.map { item ->
-
-                    newEpisode(
-                        item.url
-                    ) {
-
-                        name =
-                            item.name
-
-                        posterUrl =
-                            item.thumbnails
-                                .lastOrNull()
-                                ?.url
+                val episodeName = item.name?.trim().orEmpty()
+                val episodeNumber = episodes.size + 1
+                episodes.add(
+                    newEpisode(normalizedUrl) {
+                        name = episodeName.ifBlank { "Episode $episodeNumber" }
+                        episode = episodeNumber
+                        posterUrl = item.thumbnails.lastOrNull()?.url
                     }
-                }
-            )
+                )
+                added++
+            }
+            return added
+        }
 
-            pagesLoaded++
+        var page = extractor.getInitialPage()
+        appendPageItems(page.items)
+
+        // Continue until the extractor reports the end of the playlist.
+        // If a continuation repeats or fails, keep valid episodes already collected.
+        while (page.hasNextPage()) {
+            val nextPage = runCatching {
+                extractor.getPage(page.nextPage)
+            }.getOrNull() ?: break
+
+            val added = appendPageItems(nextPage.items)
+            if (added == 0) break
+            page = nextPage
         }
 
         return newTvSeriesLoadResponse(
@@ -7248,63 +7099,80 @@ class YouTube : MainAPI() {
             TvType.TvSeries,
             episodes
         ) {
+            plot = playlistDescription
+            posterUrl = playlistThumbnail
 
-            plot =
-                playlistDescription
+            tags = if (uploaderName.isNotBlank()) {
+                listOf("Channel: $uploaderName")
+            } else {
+                listOf("Playlist")
+            }
 
-            posterUrl =
-                playlistThumbnail
+            if (uploaderName.isNotBlank()) {
+                val uploaderAvatar = runCatching {
+                    extractor.uploaderAvatars.lastOrNull()?.url
+                }.getOrNull().orEmpty()
 
-            tags =
-                if (
-                    uploaderName.isNotBlank()
-                ) {
-
-                    listOf(
-                        "Channel: $uploaderName"
+                actors = listOf(
+                    ActorData(
+                        Actor(uploaderName, uploaderAvatar)
                     )
-
-                } else {
-
-                    listOf(
-                        "Playlist"
-                    )
-                }
-
-            if (
-                uploaderName.isNotBlank()
-            ) {
-
-                actors =
-                    listOf(
-                        ActorData(
-                            Actor(
-                                uploaderName,
-                                extractor
-                                    .uploaderAvatars
-                                    .lastOrNull()
-                                    ?.url
-                                    ?: ""
-                            )
-                        )
-                    )
+                )
             }
         }
     }
 
+    private data class InnerTubeClient(
+        val name: String,
+        val version: String,
+        val userAgent: String,
+        val isEmbedded: Boolean = false
+    )
+
+    private data class InnerTubeVideoCandidate(
+        val url: String,
+        val height: Int,
+        val bitrate: Int,
+        val hasAudio: Boolean,
+        val userAgent: String,
+        val clientName: String
+    )
+
+    private data class InnerTubeAudioCandidate(
+        val url: String,
+        val bitrate: Int,
+        val userAgent: String
+    )
+
+    private data class InnerTubeResult(
+        val videoCandidates: List<InnerTubeVideoCandidate>,
+        val audioCandidates: List<InnerTubeAudioCandidate>,
+        val dashManifestUrl: String?,
+        val hadResponse: Boolean
+    )
+
     /*
-     * --------------------------------------------------
-     * PLAYBACK
-     * --------------------------------------------------
-     *
-     * IMPORTANT:
-     *
-     * VOD  -> DASH
-     * LIVE -> HLS
-     *
-     * Direct playback is kept.
-     * No proxy/server is added.
+     * These models intentionally contain only the InnerTube fields used by
+     * the provider. CloudStream's parsedSafe() ignores the large number of
+     * unrelated player-response fields returned by YouTube.
      */
+    private data class InnerTubePlayerResponse(
+        val streamingData: InnerTubeStreamingData? = null
+    )
+
+    private data class InnerTubeStreamingData(
+        val formats: List<InnerTubeFormat>? = null,
+        val adaptiveFormats: List<InnerTubeFormat>? = null,
+        val dashManifestUrl: String? = null
+    )
+
+    private data class InnerTubeFormat(
+        val url: String? = null,
+        val mimeType: String? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val bitrate: Int? = null
+    )
 
     override suspend fun loadLinks(
         data: String,
@@ -7312,170 +7180,952 @@ class YouTube : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        if (data.isBlank()) {
+            return false
+        }
+
+        val original = data.trim()
+        val canonical = canonicalYouTubeUrl(original)
+        val directUrls = linkedSetOf(canonical, original)
+
+        /*
+         * PRIMARY PATH
+         *
+         * Keep the same proven playback architecture as the working
+         * YouTube provider: NewPipe -> StreamInfo -> DASH/HLS.
+         *
+         * The critical resolution source is the DASH MPD. When it exists,
+         * publish it directly and stop there. This prevents a legacy 360p
+         * progressive/InnerTube source from becoming the preferred source.
+         */
+        for (videoUrl in directUrls) {
+            try {
+                val extractor = service.getStreamExtractor(videoUrl)
+                extractor.fetchPage()
+
+                val info = StreamInfo.getInfo(extractor)
+
+                val isLive =
+                    info.streamType
+                        ?.name
+                        ?.contains("LIVE", ignoreCase = true) == true
+
+                if (isLive) {
+                    val hls =
+                        runCatching { info.hlsUrl }
+                            .getOrNull()
+
+                    if (!hls.isNullOrBlank()) {
+                        callback(
+                            newExtractorLink(
+                                source = name,
+                                name = "$name Live",
+                                url = hls,
+                                type = ExtractorLinkType.M3U8
+                            ) {
+                                referer = "https://www.youtube.com/"
+                                headers = mapOf(
+                                    "User-Agent" to WEB_USER_AGENT
+                                )
+                                quality = Qualities.Unknown.value
+                            }
+                        )
+                        return true
+                    }
+
+                    continue
+                }
+
+                /*
+                 * VOD -> DASH.
+                 * This exactly follows the working YouTube provider's
+                 * resolution path.
+                 */
+                val dash =
+                    runCatching { info.dashMpdUrl }
+                        .getOrNull()
+
+                if (!dash.isNullOrBlank()) {
+                    callback(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name Adaptive (YouTube)",
+                            url = dash,
+                            type = ExtractorLinkType.DASH
+                        ) {
+                            referer = "https://www.youtube.com/"
+                            headers = mapOf(
+                                "User-Agent" to WEB_USER_AGENT
+                            )
+                            quality = Qualities.Unknown.value
+                        }
+                    )
+                    return true
+                }
+
+                /*
+                 * HLS fallback only when the adaptive DASH manifest is not
+                 * available for this response.
+                 */
+                val hls =
+                    runCatching { info.hlsUrl }
+                        .getOrNull()
+
+                if (!hls.isNullOrBlank()) {
+                    callback(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name HLS",
+                            url = hls,
+                            type = ExtractorLinkType.M3U8
+                        ) {
+                            referer = "https://www.youtube.com/"
+                            headers = mapOf(
+                                "User-Agent" to WEB_USER_AGENT
+                            )
+                            quality = Qualities.Unknown.value
+                        }
+                    )
+                    return true
+                }
+            } catch (_: Exception) {
+                // Continue to the next URL/fallback.
+            }
+        }
+
+        /*
+         * SECONDARY RESOLUTION PATH
+         *
+         * Only reached when NewPipe could not expose a DASH/HLS source.
+         * Keep the existing InnerTube implementation from the stable file
+         * so direct 1080p/1440p/2160p/4320p streams can still be used when
+         * YouTube actually returns them.
+         */
+        val videoId = videoIdFromUrl(canonical)
+
+        if (!videoId.isNullOrBlank()) {
+            val innerTube =
+                runCatching {
+                    extractInnerTubeFormats(
+                        videoId = videoId
+                    )
+                }.getOrNull()
+
+            if (innerTube != null) {
+                val emitted =
+                    runCatching {
+                        emitInnerTubeResolutionSources(
+                            result = innerTube,
+                            callback = callback
+                        )
+                    }.getOrDefault(false)
+
+                if (emitted) {
+                    return true
+                }
+            }
+        }
+
+        /*
+         * FINAL PLAYBACK FALLBACK
+         *
+         * Preserve the original provider's CloudStream extractor fallback.
+         */
+        val fallbackUrls =
+            linkedSetOf(
+                canonical,
+                mobileYouTubeUrl(canonical),
+                noCookieYouTubeUrl(canonical),
+                original
+            )
+
+        for (videoUrl in fallbackUrls) {
+            var found = false
+
+            runCatching {
+                loadExtractor(
+                    videoUrl,
+                    subtitleCallback
+                ) { link ->
+                    found = true
+                    callback(link)
+                }
+            }
+
+            if (found) {
+                return true
+            }
+        }
+
+        return false
+    }
+    private suspend fun extractInnerTubeFormats(
+        videoId: String
+    ): InnerTubeResult? {
+        /*
+         * Read the watch page only to obtain the current public InnerTube
+         * key/client version/visitor data. If the page request fails, the
+         * player requests still continue with a keyless/default context.
+         */
+        val page =
+            runCatching {
+                app.get(
+                    "https://www.youtube.com/watch?v=$videoId",
+                    headers =
+                        mapOf(
+                            "User-Agent" to
+                                WEB_WEB_USER_AGENT,
+                            "Accept-Language" to
+                                "en-US,en;q=0.9"
+                        )
+                ).text
+            }.getOrNull()
+
+        val apiKey =
+            page?.let {
+                extractQuotedPageValue(
+                    html = it,
+                    key = "INNERTUBE_API_KEY"
+                )
+            }
+
+        val webVersion =
+            page?.let {
+                extractQuotedPageValue(
+                    html = it,
+                    key = "INNERTUBE_CLIENT_VERSION"
+                )
+            }
+                ?: "2.20260101.00.00"
+
+        val visitorData =
+            page?.let {
+                extractQuotedPageValue(
+                    html = it,
+                    key = "VISITOR_DATA"
+                )
+            }
+
+
+        val clients =
+            listOf(
+                InnerTubeClient(
+                    name = "WEB_EMBEDDED_PLAYER",
+                    version = webVersion,
+                    userAgent = WEB_WEB_USER_AGENT,
+                    isEmbedded = true
+                ),
+                InnerTubeClient(
+                    name = "TVHTML5",
+                    version = "7.20250129.15.00",
+                    userAgent = TVHTML5_WEB_USER_AGENT
+                ),
+                InnerTubeClient(
+                    name = "WEB",
+                    version = webVersion,
+                    userAgent = WEB_WEB_USER_AGENT
+                ),
+                InnerTubeClient(
+                    name = "ANDROID",
+                    version = "21.08.266",
+                    userAgent =
+                        "com.google.android.youtube/21.08.266 " +
+                            "(Linux; U; Android 11) gzip"
+                )
+            )
+
+        val videoCandidates =
+            mutableListOf<InnerTubeVideoCandidate>()
+
+        val audioCandidates =
+            mutableListOf<InnerTubeAudioCandidate>()
+
+        var dashManifestUrl:
+            String? = null
+
+        var hadResponse =
+            false
+
+        for (client in clients) {
+            val result =
+                runCatching {
+                    requestInnerTubePlayer(
+                        videoId = videoId,
+                        apiKey = apiKey,
+                        visitorData = visitorData,
+                        client = client
+                    )
+                }.getOrNull()
+                    ?: continue
+
+            hadResponse =
+                hadResponse || result.hadResponse
+
+            videoCandidates.addAll(
+                result.videoCandidates
+            )
+
+            audioCandidates.addAll(
+                result.audioCandidates
+            )
+
+            if (
+                dashManifestUrl.isNullOrBlank() &&
+                !result.dashManifestUrl.isNullOrBlank()
+            ) {
+                dashManifestUrl =
+                    result.dashManifestUrl
+            }
+
+            /*
+             * Do not stop after 1080p. Different InnerTube clients can
+             * expose different adaptive representations. All client
+             * responses are therefore merged before publishing sources.
+             */
+        }
 
         if (
-            data.isBlank()
+            !hadResponse &&
+            videoCandidates.isEmpty() &&
+            audioCandidates.isEmpty()
+        ) {
+            return null
+        }
+
+        return InnerTubeResult(
+            videoCandidates =
+                videoCandidates
+                    .distinctBy {
+                        Triple(
+                            it.url,
+                            it.height,
+                            it.hasAudio
+                        )
+                    },
+            audioCandidates =
+                audioCandidates
+                    .distinctBy {
+                        it.url
+                    },
+            dashManifestUrl =
+                dashManifestUrl,
+            hadResponse =
+                hadResponse
+        )
+    }
+
+    private suspend fun requestInnerTubePlayer(
+        videoId: String,
+        apiKey: String?,
+        visitorData: String?,
+        client: InnerTubeClient
+    ): InnerTubeResult {
+        val endpoint =
+            buildString {
+                append(
+                    "https://www.youtube.com/youtubei/v1/player"
+                )
+                append(
+                    "?prettyPrint=false"
+                )
+
+                if (!apiKey.isNullOrBlank()) {
+                    append(
+                        "&key="
+                    )
+                    append(
+                        java.net.URLEncoder.encode(
+                            apiKey,
+                            "UTF-8"
+                        )
+                    )
+                }
+            }
+
+        val visitorPart =
+            if (!visitorData.isNullOrBlank()) {
+                ",\"visitorData\":\"${escapeJson(visitorData)}\""
+            } else {
+                ""
+            }
+
+        val embeddedPart =
+            if (client.isEmbedded) {
+                ",\"clientScreen\":\"EMBED\""
+            } else {
+                ""
+            }
+
+        val thirdPartyPart =
+            if (client.isEmbedded) {
+                ",\"thirdParty\":{\"embedUrl\":\"https://www.youtube.com/embed/$videoId\"}"
+            } else {
+                ""
+            }
+
+        val payload =
+            """
+            {
+              "context": {
+                "client": {
+                  "hl": "en",
+                  "gl": "IN",
+                  "clientName": "${escapeJson(client.name)}",
+                  "clientVersion": "${escapeJson(client.version)}"$embeddedPart$visitorPart
+                }$thirdPartyPart
+              },
+              "videoId": "${escapeJson(videoId)}",
+              "contentCheckOk": true,
+              "racyCheckOk": true,
+              "playbackContext": {
+                "contentPlaybackContext": {
+                  "html5Preference": "HTML5_PREF_WANTS"
+                }
+              }
+            }
+            """.trimIndent()
+
+        val body =
+            payload.toRequestBody(
+                RequestBodyTypes.JSON
+                    .toMediaTypeOrNull()
+            )
+
+        val response =
+            app.post(
+                endpoint,
+                requestBody = body,
+                headers =
+                    mapOf(
+                        "Content-Type" to
+                            "application/json",
+                        "User-Agent" to
+                            client.userAgent,
+                        "Accept-Language" to
+                            "en-US,en;q=0.9",
+                        "Origin" to
+                            "https://www.youtube.com",
+                        "Referer" to
+                            "https://www.youtube.com/"
+                    )
+            )
+
+        val parsed =
+            runCatching {
+                response.parsedSafe<InnerTubePlayerResponse>()
+            }.getOrNull()
+
+        val streamingData =
+            parsed?.streamingData
+                ?: return InnerTubeResult(
+                    videoCandidates = emptyList(),
+                    audioCandidates = emptyList(),
+                    dashManifestUrl = null,
+                    hadResponse = true
+                )
+
+        val videoCandidates =
+            mutableListOf<InnerTubeVideoCandidate>()
+
+        val audioCandidates =
+            mutableListOf<InnerTubeAudioCandidate>()
+
+        fun consumeFormats(
+            formats: List<InnerTubeFormat>?
+        ) {
+            for (item in formats.orEmpty()) {
+                val url =
+                    item.url
+                        ?.trim()
+                        .orEmpty()
+
+                if (
+                    url.isBlank() ||
+                    !url.startsWith(
+                        "http",
+                        ignoreCase = true
+                    )
+                ) {
+                    continue
+                }
+
+                val mimeType =
+                    item.mimeType
+                        ?.trim()
+                        .orEmpty()
+
+                val bitrate =
+                    item.bitrate
+                        ?: 0
+
+                val height =
+                    item.height
+                        ?: 0
+
+                if (
+                    mimeType.startsWith(
+                        "audio/",
+                        ignoreCase = true
+                    )
+                ) {
+                    audioCandidates.add(
+                        InnerTubeAudioCandidate(
+                            url = url,
+                            bitrate = bitrate,
+                            userAgent =
+                                client.userAgent
+                        )
+                    )
+                    continue
+                }
+
+                if (
+                    !mimeType.startsWith(
+                        "video/",
+                        ignoreCase = true
+                    ) ||
+                    height <= 0
+                ) {
+                    continue
+                }
+
+                val codecs =
+                    mimeType
+                        .substringAfter(
+                            "codecs=",
+                            ""
+                        )
+                        .lowercase()
+
+                val hasAudio =
+                    codecs.contains(
+                        "mp4a"
+                    ) ||
+                        codecs.contains(
+                            "opus"
+                        ) ||
+                        codecs.contains(
+                            "vorbis"
+                        )
+
+                videoCandidates.add(
+                    InnerTubeVideoCandidate(
+                        url = url,
+                        height = height,
+                        bitrate = bitrate,
+                        hasAudio = hasAudio,
+                        userAgent =
+                            client.userAgent,
+                        clientName =
+                            client.name
+                    )
+                )
+            }
+        }
+
+        consumeFormats(
+            streamingData.formats
+        )
+
+        consumeFormats(
+            streamingData.adaptiveFormats
+        )
+
+        return InnerTubeResult(
+            videoCandidates =
+                videoCandidates,
+            audioCandidates =
+                audioCandidates,
+            dashManifestUrl =
+                streamingData.dashManifestUrl
+                    ?.trim()
+                    ?.ifBlank {
+                        null
+                    },
+            hadResponse =
+                true
+        )
+    }
+
+    /*
+     * ============================================================
+     * PUBLISH INNER TUBE SOURCES
+     * ============================================================
+     */
+
+    private suspend fun emitInnerTubeResolutionSources(
+        result: InnerTubeResult,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        if (
+            result.videoCandidates.isEmpty() &&
+            result.dashManifestUrl.isNullOrBlank()
         ) {
             return false
         }
 
-        val extractor =
+        /*
+         * Build audio tracks once, preferring the highest bitrate URL
+         * per exact URL and limiting duplicates.
+         */
+        /*
+         * IMPORTANT: newAudioFile() is a suspend function. Do not call it
+         * from a collection transformation lambda. Build the list inside
+         * this suspend function instead so Kotlin can keep the coroutine
+         * context correctly.
+         */
+        val audioFiles =
+            mutableListOf<AudioFile>()
+
+        val audioCandidates =
+            result.audioCandidates
+                .asSequence()
+                .sortedByDescending {
+                    it.bitrate
+                }
+                .distinctBy {
+                    it.url
+                }
+                .toList()
+
+        for (audio in audioCandidates) {
             try {
-
-                service.getStreamExtractor(
-                    data
-                )
-
-            } catch (
-                _: Exception
-            ) {
-
-                return loadExtractor(
-                    data,
-                    subtitleCallback,
-                    callback
-                )
-            }
-
-        try {
-
-            extractor.fetchPage()
-
-            val info =
-                StreamInfo.getInfo(
-                    extractor
-                )
-
-            val isLive =
-                info.streamType
-                    ?.name
-                    ?.contains(
-                        "LIVE"
-                    ) == true
-
-            /*
-             * LIVE -> HLS
-             */
-
-            if (
-                isLive
-            ) {
-
-                val hlsUrl =
-                    runCatching {
-                        info.hlsUrl
-                    }.getOrNull()
-
-                if (
-                    !hlsUrl.isNullOrBlank()
-                ) {
-
-                    callback(
-                        newExtractorLink(
-                            source = name,
-                            name = "$name Live",
-                            url = hlsUrl,
-                            type =
-                                ExtractorLinkType.M3U8
-                        ) {
-
-                            referer =
-                                "https://www.youtube.com/"
-
-                            quality =
-                                Qualities
-                                    .Unknown
-                                    .value
-                        }
+                val audioFile =
+                    newAudioFile(
+                        audio.url
                     )
 
-                    return true
+                if (audioFiles.none {
+                        it.url == audioFile.url
+                    }) {
+                    audioFiles.add(audioFile)
                 }
+            } catch (_: Exception) {
+                // Ignore a bad audio variant and keep all valid variants.
             }
-
-            /*
-             * VOD -> DASH
-             */
-
-            val dashUrl =
-                runCatching {
-                    info.dashMpdUrl
-                }.getOrNull()
-
-            if (
-                !dashUrl.isNullOrBlank()
-            ) {
-
-                callback(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name Adaptive",
-                        url = dashUrl,
-                        type =
-                            ExtractorLinkType.DASH
-                    ) {
-
-                        referer =
-                            "https://www.youtube.com/"
-
-                        quality =
-                            Qualities
-                                .Unknown
-                                .value
-                    }
-                )
-
-                return true
-            }
-
-            /*
-             * HLS fallback.
-             */
-
-            val hlsUrl =
-                runCatching {
-                    info.hlsUrl
-                }.getOrNull()
-
-            if (
-                !hlsUrl.isNullOrBlank()
-            ) {
-
-                callback(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name HLS",
-                        url = hlsUrl,
-                        type =
-                            ExtractorLinkType.M3U8
-                    ) {
-
-                        referer =
-                            "https://www.youtube.com/"
-
-                        quality =
-                            Qualities
-                                .Unknown
-                                .value
-                    }
-                )
-
-                return true
-            }
-
-        } catch (
-            _: Exception
-        ) {
-            /*
-             * Fall back to CloudStream's working
-             * YouTube extractor.
-             */
         }
 
-        return loadExtractor(
-            data,
-            subtitleCallback,
-            callback
-        )
+        val bestPerHeight =
+            result.videoCandidates
+                .asSequence()
+                .filter {
+                    it.height > 0
+                }
+                .groupBy {
+                    it.height
+                }
+                .mapNotNull { (height, sameHeight) ->
+                    sameHeight
+                        .sortedWith(
+                            compareByDescending<InnerTubeVideoCandidate> {
+                                it.hasAudio
+                            }
+                                .thenByDescending {
+                                    it.bitrate
+                                }
+                        )
+                        .firstOrNull()
+                        ?.let {
+                            height to it
+                        }
+                }
+                .sortedBy {
+                    it.first
+                }
+                .toList()
+
+        var emitted =
+            false
+
+        for ((height, candidate) in bestPerHeight) {
+            /*
+             * A video-only format must have a usable audio stream.
+             * Muxed formats work without one.
+             */
+            if (
+                !candidate.hasAudio &&
+                audioFiles.isEmpty()
+            ) {
+                continue
+            }
+
+            val label =
+                when {
+                    height >= 4320 ->
+                        "8K (${height}p)"
+
+                    height >= 2160 ->
+                        "4K (${height}p)"
+
+                    height >= 1440 ->
+                        "2K (${height}p)"
+
+                    else ->
+                        "${height}p"
+                }
+
+            val fullName =
+                if (candidate.hasAudio) {
+                    "$name $label"
+                } else {
+                    "$name $label Adaptive"
+                }
+
+            callback(
+                newExtractorLink(
+                    source = name,
+                    name = fullName,
+                    url = candidate.url,
+                    type = ExtractorLinkType.VIDEO
+                ) {
+                    referer =
+                        "https://www.youtube.com/"
+
+                    headers =
+                        mapOf(
+                            "User-Agent" to
+                                candidate.userAgent
+                        )
+
+                    quality =
+                        height
+
+                    if (!candidate.hasAudio) {
+                        this.audioTracks =
+                            audioFiles
+                    }
+                }
+            )
+
+            emitted =
+                true
+        }
+
+        /*
+         * If InnerTube supplied a valid adaptive manifest but direct URLs
+         * were not exposed, keep the DASH source as a final adaptive path.
+         */
+        if (
+            !emitted &&
+            !result.dashManifestUrl.isNullOrBlank()
+        ) {
+            callback(
+                newExtractorLink(
+                    source = name,
+                    name = "$name Adaptive (YouTube)",
+                    url =
+                        result.dashManifestUrl,
+                    type = ExtractorLinkType.DASH
+                ) {
+                    referer =
+                        "https://www.youtube.com/"
+
+                    headers =
+                        mapOf(
+                            "User-Agent" to
+                                WEB_WEB_USER_AGENT
+                        )
+
+                    quality =
+                        Qualities.Unknown.value
+                }
+            )
+
+            emitted =
+                true
+        }
+
+        return emitted
     }
+
+    private fun escapeJson(
+        value: String
+    ): String {
+        return buildString {
+            for (char in value) {
+                when (char) {
+                    '\\' ->
+                        append("\\\\")
+                    '"' ->
+                        append("\\\"")
+                    '\n' ->
+                        append("\\n")
+                    '\r' ->
+                        append("\\r")
+                    '\t' ->
+                        append("\\t")
+                    else ->
+                        append(char)
+                }
+            }
+        }
+    }
+
+    private fun extractQuotedPageValue(
+        html: String,
+        key: String
+    ): String? {
+        val patterns =
+            listOf(
+                Regex(
+                    "\"$key\"\\s*:\\s*\"([^\"]+)\""
+                ),
+                Regex(
+                    "\\\"$key\\\"\\s*:\\s*\\\"([^\\\"]+)\\\""
+                ),
+                Regex(
+                    "$key\\s*:\\s*\"([^\"]+)\""
+                )
+            )
+
+        for (pattern in patterns) {
+            val value =
+                pattern
+                    .find(html)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.trim()
+                    ?.takeIf {
+                        it.isNotBlank()
+                    }
+
+            if (value != null) {
+                return value
+            }
+        }
+
+        return null
+    }
+
+    /*
+     * ============================================================
+     * URL NORMALIZATION
+     * ============================================================
+     *
+     * Handles:
+     *   watch?v=
+     *   &v=
+     *   youtu.be/
+     *   /shorts/
+     *   /live/
+     *   /embed/
+     *   URL-encoded attribution links
+     */
+
+    private fun canonicalYouTubeUrl(
+        url: String
+    ): String {
+        var value =
+            url.trim()
+
+        if (value.isBlank()) {
+            return value
+        }
+
+        value =
+            runCatching {
+                URLDecoder.decode(
+                    value,
+                    "UTF-8"
+                )
+            }.getOrElse {
+                value
+            }
+
+        val id =
+            videoIdFromUrl(value)
+
+        return if (
+            !id.isNullOrBlank()
+        ) {
+            "https://www.youtube.com/watch?v=$id"
+        } else {
+            value
+        }
+    }
+
+    private fun videoIdFromUrl(
+        url: String?
+    ): String? {
+        if (url.isNullOrBlank()) {
+            return null
+        }
+
+        var value =
+            url.trim()
+
+        value =
+            runCatching {
+                URLDecoder.decode(
+                    value,
+                    "UTF-8"
+                )
+            }.getOrElse {
+                value
+            }
+
+        val patterns =
+            listOf(
+                Regex(
+                    "[?&]v=([A-Za-z0-9_-]{6,})"
+                ),
+                Regex(
+                    "youtu\\.be/([A-Za-z0-9_-]{6,})"
+                ),
+                Regex(
+                    "/shorts/([A-Za-z0-9_-]{6,})"
+                ),
+                Regex(
+                    "/live/([A-Za-z0-9_-]{6,})"
+                ),
+                Regex(
+                    "/embed/([A-Za-z0-9_-]{6,})"
+                )
+            )
+
+        for (pattern in patterns) {
+            val id =
+                pattern
+                    .find(value)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.trim()
+
+            if (
+                !id.isNullOrBlank()
+            ) {
+                return id
+            }
+        }
+
+        return null
+    }
+
+    private fun mobileYouTubeUrl(
+        canonical: String
+    ): String {
+        val id =
+            videoIdFromUrl(canonical)
+                ?: return canonical
+
+        return "https://m.youtube.com/watch?v=$id"
+    }
+
+    private fun noCookieYouTubeUrl(
+        canonical: String
+    ): String {
+        val id =
+            videoIdFromUrl(canonical)
+                ?: return canonical
+
+        return "https://www.youtube-nocookie.com/embed/$id"
+    }
+
+    /*
+     * ============================================================
+     * BASIC HELPERS
+     * ============================================================
+     */
+
+
 }
