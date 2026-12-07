@@ -21,6 +21,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.net.URLDecoder
 import java.net.URLEncoder
+import org.json.JSONObject
+import com.lagradost.nicehttp.RequestBodyTypes
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 
 class YouTube : MainAPI() {
 
@@ -340,14 +344,14 @@ class YouTube : MainAPI() {
         AnimeSearchQuery("Hindi dubbed anime full season episodes playlist", 0, false),
         AnimeSearchQuery("Hindi dubbed cartoon movie full movie", 0, true),
         AnimeSearchQuery("Hindi dubbed cartoon full episodes playlist", 0, false),
-        AnimeSearchQuery("Hindi dubbed Pokémon complete series full episodes playlist", 0, false),
-        AnimeSearchQuery("Hindi dubbed Pokémon Horizons all seasons full episodes playlist", 0, false),
+        AnimeSearchQuery("Hindi dubbed anime season full episodes official playlist", 0, false),
+        AnimeSearchQuery("Hindi dubbed anime series complete season playlist", 0, false),
         AnimeSearchQuery("English dubbed anime movie full movie", 1, true),
         AnimeSearchQuery("English dubbed anime full season episodes playlist", 1, false),
         AnimeSearchQuery("English dubbed cartoon movie full movie", 1, true),
         AnimeSearchQuery("English dubbed cartoon full episodes playlist", 1, false),
-        AnimeSearchQuery("English dubbed Pokémon complete series full episodes playlist", 1, false),
-        AnimeSearchQuery("English dubbed Pokémon Horizons all seasons full episodes playlist", 1, false),
+        AnimeSearchQuery("English dubbed anime season full episodes official playlist", 1, false),
+        AnimeSearchQuery("English dubbed anime series complete season playlist", 1, false),
         AnimeSearchQuery("anime movie full movie Japanese", 2, true),
         AnimeSearchQuery("anime full episodes playlist Japanese", 2, false),
         AnimeSearchQuery("animated cartoon movie full movie", 2, true),
@@ -1242,7 +1246,19 @@ class YouTube : MainAPI() {
         val languagePriority: Int,
         val seasonNumber: Int?,
         val seriesTitle: String,
-        val seriesKey: String
+        val seriesKey: String,
+        val uploaderUrl: String? = null,
+        val uploaderVerified: Boolean = false,
+        val streamCount: Long = 0L,
+        val mediaId: Int? = null,
+        val prequelIds: Set<Int> = emptySet(),
+        val sequelIds: Set<Int> = emptySet(),
+        val mediaFormat: String? = null,
+        val seasonYear: Int? = null,
+        val startYear: Int? = null,
+        val startMonth: Int? = null,
+        val startDay: Int? = null,
+        val canonicalTitle: String? = null
     )
 
     private data class AnimeSeasonSource(
@@ -1250,7 +1266,27 @@ class YouTube : MainAPI() {
         val title: String,
         val url: String,
         val poster: String?,
-        val languagePriority: Int
+        val languagePriority: Int,
+        val mediaId: Int? = null,
+        val mediaFormat: String? = null,
+        val seasonYear: Int? = null,
+        val startYear: Int? = null,
+        val startMonth: Int? = null,
+        val startDay: Int? = null,
+        val prequelIds: Set<Int> = emptySet(),
+        val sequelIds: Set<Int> = emptySet()
+    )
+
+    private data class AniListAnimeMetadata(
+        val mediaId: Int,
+        val titles: List<String>,
+        val format: String?,
+        val seasonYear: Int?,
+        val startYear: Int?,
+        val startMonth: Int?,
+        val startDay: Int?,
+        val prequelIds: Set<Int>,
+        val sequelIds: Set<Int>
     )
 
     private data class AnimeSeriesPayload(
@@ -1270,6 +1306,9 @@ class YouTube : MainAPI() {
 
     private val animeSourcePlaylists =
         ConcurrentHashMap<String, AnimePlaylistCandidate>()
+
+    private val animeMetadataCache =
+        ConcurrentHashMap<String, AniListAnimeMetadata>()
 
     private fun animeLanguagePriority(
         title: String,
@@ -1300,123 +1339,34 @@ class YouTube : MainAPI() {
     }
 
     private fun extractAnimeSeasonNumber(value: String): Int? {
-        if (
-            value.contains("pokemon horizons", ignoreCase = true) ||
-            value.contains("pokémon horizons", ignoreCase = true)
-        ) {
-            val horizonsSeason = Regex(
-                """(?i)\b(?:season|s)\s*[-:#]?\s*(\d{1,2})\b"""
-            ).find(value)
-                ?.groupValues
-                ?.getOrNull(1)
-                ?.toIntOrNull()
-                ?.takeIf { it in 1..99 }
-
-            if (horizonsSeason != null) return horizonsSeason
-        }
-
-        officialPokemonSeasonNumber(value)?.let { return it }
-
         val seasonMatch = Regex(
-            """(?i)\b(?:season|s)\s*[-:#]?\s*(\d{1,2})\b"""
+            """(?i)\b(?:season|series|s)\s*[-:#]?\s*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b"""
         ).find(value)
 
         val partMatch = Regex(
-            """(?i)\b(?:part|cour|volume|vol\.?)\s*[-:#]?\s*(\d{1,2})\b"""
+            """(?i)\b(?:part|cour|volume|vol\.?)\s*[-:#]?\s*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b"""
         ).find(value)
 
-        return (seasonMatch ?: partMatch)
+        val token = (seasonMatch ?: partMatch)
             ?.groupValues
             ?.getOrNull(1)
-            ?.toIntOrNull()
-            ?.takeIf { it in 1..99 }
-    }
+            ?.lowercase()
+            ?: return null
 
-    private fun officialPokemonSeasonNumber(value: String): Int? {
-        val normalized = value.lowercase()
-            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
-        // Official Pokémon TV numbering for the original mainline run.
-        val officialSeasons = listOf(
-            25 to listOf("pokemon ultimate journeys", "pokémon ultimate journeys"),
-            24 to listOf("pokemon master journeys", "pokémon master journeys"),
-            23 to listOf("pokemon journeys", "pokémon journeys"),
-            22 to listOf("sun & moon ultra legends", "sun and moon ultra legends"),
-            21 to listOf("sun & moon ultra adventures", "sun and moon ultra adventures"),
-            20 to listOf("pokemon the series sun & moon", "pokemon sun and moon"),
-            19 to listOf("pokemon the series xyz", "pokemon xyz"),
-            18 to listOf("pokemon xy kalos quest", "pokemon the series xy kalos quest"),
-            17 to listOf("pokemon the series xy", "pokemon xy"),
-            16 to listOf("bw adventures in unova and beyond", "adventures in unova and beyond"),
-            15 to listOf("bw rival destinies", "rival destinies"),
-            14 to listOf("pokemon black & white", "pokemon black and white"),
-            13 to listOf("dp sinnoh league victors", "sinnoh league victors"),
-            12 to listOf("dp galactic battles", "galactic battles"),
-            11 to listOf("dp battle dimension", "battle dimension"),
-            10 to listOf("pokemon diamond and pearl", "diamond and pearl"),
-            9 to listOf("battle frontier"),
-            8 to listOf("advanced battle"),
-            7 to listOf("advanced challenge"),
-            6 to listOf("pokemon advanced"),
-            5 to listOf("master quest"),
-            4 to listOf("johto league champions"),
-            3 to listOf("the johto journeys"),
-            2 to listOf("adventures in the orange islands", "orange islands"),
-            1 to listOf("indigo league")
+        val wordNumbers = mapOf(
+            "one" to 1, "two" to 2, "three" to 3, "four" to 4,
+            "five" to 5, "six" to 6, "seven" to 7, "eight" to 8,
+            "nine" to 9, "ten" to 10
         )
 
-        return officialSeasons.firstNotNullOfOrNull { (season, aliases) ->
-            if (
-                aliases.any { alias ->
-                    val normalizedAlias = alias
-                        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
-                        .replace(Regex("""\s+"""), " ")
-                        .trim()
-                    normalized.contains(normalizedAlias)
-                }
-            ) season else null
-        }
-    }
-
-    private fun animeSeriesIdentity(value: String): Pair<String, String> {
-        val normalized = value.lowercase()
-
-        if (
-            normalized.contains("pokemon horizons") ||
-            normalized.contains("pokémon horizons")
-        ) {
-            return "Pokémon Horizons" to "pokemon_horizons"
-        }
-
-        if (
-            normalized.contains("pokemon") ||
-            normalized.contains("pokémon")
-        ) {
-            val officialSeason = officialPokemonSeasonNumber(value)
-            val isMainlinePokemonSeries =
-                officialSeason != null ||
-                normalized.contains("pokemon journeys") ||
-                normalized.contains("pokémon journeys") ||
-                normalized.contains("pokemon master journeys") ||
-                normalized.contains("pokémon master journeys") ||
-                normalized.contains("pokemon ultimate journeys") ||
-                normalized.contains("pokémon ultimate journeys")
-
-            if (isMainlinePokemonSeries) {
-                return "Pokémon" to "pokemon_mainline"
-            }
-        }
-
-        val display = animeSeriesDisplayTitle(value)
-        return display to normalizeAnimeSeriesKey(display)
+        return token.toIntOrNull()
+            ?: wordNumbers[token]
     }
 
     private fun animeSeriesDisplayTitle(value: String): String {
         return value
-            .replace(Regex("""(?i)\b(?:season|s)\s*[-:#]?\s*\d{1,2}\b"""), " ")
-            .replace(Regex("""(?i)\b(?:part|cour|volume|vol\.?)\s*[-:#]?\s*\d{1,2}\b"""), " ")
+            .replace(Regex("""(?i)\b(?:season|series|s)\s*[-:#]?\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b"""), " ")
+            .replace(Regex("""(?i)\b(?:part|cour|volume|vol\.?)\s*[-:#]?\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b"""), " ")
             .replace(Regex("""(?i)\b(?:episode|episodes|ep)\s*\.?\s*\d+(?:\s*[-~–]\s*\d+)?\b"""), " ")
             .replace(Regex("""(?i)\b(?:full|complete|all)\s+(?:anime|episodes?|season|movie|film)\b"""), " ")
             .replace(Regex("""(?i)\b(?:hindi|english|japanese|tamil|telugu|korean|bengali|bangla|dubbed|dub|subbed|sub)\b"""), " ")
@@ -1606,7 +1556,8 @@ class YouTube : MainAPI() {
                         if (!url.contains("playlist?list=", ignoreCase = true)) continue
                         if (!isAnimeCandidate(title, uploader)) continue
 
-                        val (seriesTitle, seriesKey) = animeSeriesIdentity(title)
+                        val seriesTitle = animeSeriesDisplayTitle(title)
+                        val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
                         if (seriesKey.isBlank()) continue
 
                         playlists.add(
@@ -1881,7 +1832,8 @@ class YouTube : MainAPI() {
                         if (!url.contains("playlist?list=", ignoreCase = true)) continue
                         if (!isAnimeCandidate(title, uploader)) continue
 
-                        val (seriesTitle, seriesKey) = animeSeriesIdentity(title)
+                        val seriesTitle = animeSeriesDisplayTitle(title)
+                        val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
                         if (seriesKey.isBlank()) continue
 
                         newPlaylists.add(
