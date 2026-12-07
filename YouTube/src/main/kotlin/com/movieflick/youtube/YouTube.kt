@@ -1941,7 +1941,13 @@ class YouTube : MainAPI() {
         val episodes = mutableListOf<Episode>()
         val seenEpisodeUrls = mutableSetOf<String>()
 
-        for (seasonSource in payload.seasons.sortedByDescending { it.season }) {
+        for ((seasonOrderIndex, seasonSource) in payload.seasons
+            .sortedByDescending { it.season }
+            .withIndex()
+        ) {
+            // CloudStream sorts season selectors by season number ascending.
+            // Map newest source season to display Season 1, then older seasons to 2, 3, ...
+            val displaySeasonNumber = seasonOrderIndex + 1
             val extractor = service.getPlaylistExtractor(seasonSource.url)
             extractor.fetchPage()
 
@@ -1969,7 +1975,7 @@ class YouTube : MainAPI() {
                     seasonEpisodes.add(
                         episodeNumber to newEpisode(episodeUrl) {
                             name = title.ifBlank { "Episode $episodeNumber" }
-                            season = seasonSource.season
+                            season = displaySeasonNumber
                             episode = episodeNumber
                             posterUrl = item.thumbnails.lastOrNull()?.url
                                 ?: seasonSource.poster
