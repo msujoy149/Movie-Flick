@@ -340,10 +340,12 @@ class YouTube : MainAPI() {
         AnimeSearchQuery("Hindi dubbed anime full season episodes playlist", 0, false),
         AnimeSearchQuery("Hindi dubbed cartoon movie full movie", 0, true),
         AnimeSearchQuery("Hindi dubbed cartoon full episodes playlist", 0, false),
+        AnimeSearchQuery("Hindi dubbed Pokémon complete series full episodes playlist", 0, false),
         AnimeSearchQuery("English dubbed anime movie full movie", 1, true),
         AnimeSearchQuery("English dubbed anime full season episodes playlist", 1, false),
         AnimeSearchQuery("English dubbed cartoon movie full movie", 1, true),
         AnimeSearchQuery("English dubbed cartoon full episodes playlist", 1, false),
+        AnimeSearchQuery("English dubbed Pokémon complete series full episodes playlist", 1, false),
         AnimeSearchQuery("anime movie full movie Japanese", 2, true),
         AnimeSearchQuery("anime full episodes playlist Japanese", 2, false),
         AnimeSearchQuery("animated cartoon movie full movie", 2, true),
@@ -1296,6 +1298,23 @@ class YouTube : MainAPI() {
     }
 
     private fun extractAnimeSeasonNumber(value: String): Int? {
+        if (
+            value.contains("pokemon horizons", ignoreCase = true) ||
+            value.contains("pokémon horizons", ignoreCase = true)
+        ) {
+            val horizonsSeason = Regex(
+                """(?i)\b(?:season|s)\s*[-:#]?\s*(\d{1,2})\b"""
+            ).find(value)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
+                ?.takeIf { it in 1..99 }
+
+            if (horizonsSeason != null) return horizonsSeason
+        }
+
+        officialPokemonSeasonNumber(value)?.let { return it }
+
         val seasonMatch = Regex(
             """(?i)\b(?:season|s)\s*[-:#]?\s*(\d{1,2})\b"""
         ).find(value)
@@ -1309,6 +1328,76 @@ class YouTube : MainAPI() {
             ?.getOrNull(1)
             ?.toIntOrNull()
             ?.takeIf { it in 1..99 }
+    }
+
+    private fun officialPokemonSeasonNumber(value: String): Int? {
+        val normalized = value.lowercase()
+
+        // Official Pokémon TV numbering for the original mainline run.
+        val officialSeasons = listOf(
+            25 to listOf("pokemon ultimate journeys", "pokémon ultimate journeys"),
+            24 to listOf("pokemon master journeys", "pokémon master journeys"),
+            23 to listOf("pokemon journeys the series", "pokémon journeys the series"),
+            22 to listOf("sun & moon ultra legends", "sun and moon ultra legends"),
+            21 to listOf("sun & moon ultra adventures", "sun and moon ultra adventures"),
+            20 to listOf("pokemon the series sun & moon", "pokemon sun and moon"),
+            19 to listOf("pokemon the series xyz", "pokemon xyz"),
+            18 to listOf("pokemon xy kalos quest", "pokemon the series xy kalos quest"),
+            17 to listOf("pokemon the series xy", "pokemon xy"),
+            16 to listOf("bw adventures in unova and beyond", "adventures in unova and beyond"),
+            15 to listOf("bw rival destinies", "rival destinies"),
+            14 to listOf("pokemon black & white", "pokemon black and white"),
+            13 to listOf("dp sinnoh league victors", "sinnoh league victors"),
+            12 to listOf("dp galactic battles", "galactic battles"),
+            11 to listOf("dp battle dimension", "battle dimension"),
+            10 to listOf("pokemon diamond and pearl", "diamond and pearl"),
+            9 to listOf("battle frontier"),
+            8 to listOf("advanced battle"),
+            7 to listOf("advanced challenge"),
+            6 to listOf("pokemon advanced"),
+            5 to listOf("master quest"),
+            4 to listOf("johto league champions"),
+            3 to listOf("the johto journeys"),
+            2 to listOf("adventures in the orange islands", "orange islands"),
+            1 to listOf("indigo league")
+        )
+
+        return officialSeasons.firstNotNullOfOrNull { (season, aliases) ->
+            if (aliases.any { normalized.contains(it) }) season else null
+        }
+    }
+
+    private fun animeSeriesIdentity(value: String): Pair<String, String> {
+        val normalized = value.lowercase()
+
+        if (
+            normalized.contains("pokemon horizons") ||
+            normalized.contains("pokémon horizons")
+        ) {
+            return "Pokémon Horizons" to "pokemon_horizons"
+        }
+
+        if (
+            normalized.contains("pokemon") ||
+            normalized.contains("pokémon")
+        ) {
+            val officialSeason = officialPokemonSeasonNumber(value)
+            val isMainlinePokemonSeries =
+                officialSeason != null ||
+                normalized.contains("pokemon journeys") ||
+                normalized.contains("pokémon journeys") ||
+                normalized.contains("pokemon master journeys") ||
+                normalized.contains("pokémon master journeys") ||
+                normalized.contains("pokemon ultimate journeys") ||
+                normalized.contains("pokémon ultimate journeys")
+
+            if (isMainlinePokemonSeries) {
+                return "Pokémon" to "pokemon_mainline"
+            }
+        }
+
+        val display = animeSeriesDisplayTitle(value)
+        return display to normalizeAnimeSeriesKey(display)
     }
 
     private fun animeSeriesDisplayTitle(value: String): String {
@@ -1504,8 +1593,7 @@ class YouTube : MainAPI() {
                         if (!url.contains("playlist?list=", ignoreCase = true)) continue
                         if (!isAnimeCandidate(title, uploader)) continue
 
-                        val seriesTitle = animeSeriesDisplayTitle(title)
-                        val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
+                        val (seriesTitle, seriesKey) = animeSeriesIdentity(title)
                         if (seriesKey.isBlank()) continue
 
                         playlists.add(
@@ -1779,8 +1867,7 @@ class YouTube : MainAPI() {
                         if (!url.contains("playlist?list=", ignoreCase = true)) continue
                         if (!isAnimeCandidate(title, uploader)) continue
 
-                        val seriesTitle = animeSeriesDisplayTitle(title)
-                        val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
+                        val (seriesTitle, seriesKey) = animeSeriesIdentity(title)
                         if (seriesKey.isBlank()) continue
 
                         newPlaylists.add(
