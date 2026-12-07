@@ -1139,17 +1139,11 @@ class YouTube : MainAPI() {
                                         extractor.initialPage
 
                                     if (continuationSection != null) {
-                                        val continuationKey =
-                                            "$continuationSection|$query"
-                                        if (initialPage.nextPage != null) {
-                                            searchContinuationCache[
-                                                continuationKey
-                                            ] = initialPage.nextPage
-                                        } else {
-                                            searchContinuationCache.remove(
-                                                continuationKey
-                                            )
-                                        }
+                                        updateSearchContinuation(
+                                            continuationSection,
+                                            query,
+                                            initialPage.nextPage
+                                        )
                                     }
 
                                     initialPage
@@ -1194,17 +1188,11 @@ class YouTube : MainAPI() {
                                         extractor.initialPage
 
                                     if (continuationSection != null) {
-                                        val continuationKey =
-                                            "$continuationSection|$query"
-                                        if (initialPage.nextPage != null) {
-                                            searchContinuationCache[
-                                                continuationKey
-                                            ] = initialPage.nextPage
-                                        } else {
-                                            searchContinuationCache.remove(
-                                                continuationKey
-                                            )
-                                        }
+                                        updateSearchContinuation(
+                                            continuationSection,
+                                            query,
+                                            initialPage.nextPage
+                                        )
                                     }
 
                                     initialPage
@@ -2018,6 +2006,9 @@ class YouTube : MainAPI() {
     private suspend fun getAnimePage(
         page: Int
     ): HomePageResponse {
+        if (page <= 1) {
+            skippedDeepSectionPages.remove("anime")
+        }
         if (page > 1) {
             return getCachedHomePageChunk("anime", "Anime", page)
         }
@@ -2061,6 +2052,12 @@ class YouTube : MainAPI() {
             fastMode,
             continuationSection = "anime"
         )
+        if (!fastMode) {
+            updateSearchSectionExhaustion(
+                "anime",
+                animeSearchQueries.map { it.query }
+            )
+        }
 
         val movies = mutableListOf<AnimeMovieCandidate>()
         val playlists = mutableListOf<AnimePlaylistCandidate>()
@@ -2161,7 +2158,7 @@ class YouTube : MainAPI() {
         val results = buildAnimeHomeResults(
             animeSourceMovies.values.toList(),
             animeSourcePlaylists.values.toList()
-        ).take(HOME_CACHE_LIMIT)
+        )
 
         val response = newHomePageResponse(
             listOf(
@@ -2572,7 +2569,7 @@ class YouTube : MainAPI() {
         val current = cachedResponses(
             "anime",
             "anime",
-            MAX_CACHED_ITEMS
+            Int.MAX_VALUE
         )
 
         val (cachedMovies, cachedPlaylists) = animeCandidatesFromCachedHome(current)
@@ -2669,6 +2666,11 @@ class YouTube : MainAPI() {
             }
         }
 
+        updateSearchSectionExhaustion(
+            "anime",
+            animeSearchQueries.map { it.query }
+        )
+
         if (newMovies.isEmpty() && newPlaylists.isEmpty()) return
 
         val allMovies = (cachedMovies + animeSourceMovies.values + newMovies)
@@ -2695,7 +2697,7 @@ class YouTube : MainAPI() {
 
         putCachedResponses(
             "anime",
-            rebuilt.distinctBy { it.url }.take(MAX_CACHED_ITEMS),
+            rebuilt.distinctBy { it.url },
             30 * 60 * 1000L
         )
     }
@@ -2922,7 +2924,10 @@ class YouTube : MainAPI() {
         const val BACKGROUND_REFRESH_COOLDOWN_MS = 15_000L
         const val GENERIC_BACKGROUND_PAGES = 6
         const val CORE_BACKGROUND_START_DELAY_MS = 500L
-        const val CACHE_GROWTH_WAIT_MS = 1800L
+        const val CACHE_GROWTH_WAIT_MS = 1_800L
+        const val ANIME_RELIGION_CACHE_GROWTH_WAIT_MS = 8_000L
+        const val MAX_CACHE_GROWTH_WAIT_ATTEMPTS = 4
+        const val RELIGION_BACKGROUND_QUERY_BATCH_SIZE = 12
         const val ANIME_SERIES_URL_PREFIX = "movieflickanime://series/"
         const val ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
         const val ANILIST_QUERY_BATCH_SIZE = 12
@@ -2975,6 +2980,21 @@ class YouTube : MainAPI() {
     private val searchContinuationCache =
         ConcurrentHashMap<String, org.schabi.newpipe.extractor.Page?>()
 
+    // A missing cursor is ambiguous until a search query is explicitly marked
+    // exhausted. Keep terminal state so later scroll requests do not restart
+    // the same completed search page.
+    private val exhaustedSearchQueries =
+        ConcurrentHashMap.newKeySet<String>()
+
+    private val exhaustedSearchSections =
+        ConcurrentHashMap.newKeySet<String>()
+
+    // Track empty continuation pages only for the two deep-scroll categories.
+    // CloudStream increments page numbers even when a provider has to wait for
+    // an upstream batch; this offset prevents later cards from being skipped.
+    private val skippedDeepSectionPages =
+        ConcurrentHashMap<String, Int>()
+
     // Kiosk continuation state for Movie Trailers.
     private val genericContinuationCache =
         ConcurrentHashMap<String, org.schabi.newpipe.extractor.Page?>()
@@ -2983,6 +3003,40 @@ class YouTube : MainAPI() {
     // running at the same time.
     private val sectionBatchRunning =
         ConcurrentHashMap<String, Boolean>()
+
+    private fun updateSearchContinuation(
+        section: String,
+        query: String,
+        nextPage: org.schabi.newpipe.extractor.Page?
+    ) {
+        val key = "$section|${query.trim()}"
+        if (nextPage != null) {
+            searchContinuationCache[key] = nextPage
+            exhaustedSearchQueries.remove(key)
+            exhaustedSearchSections.remove(section)
+        } else {
+            searchContinuationCache.remove(key)
+            exhaustedSearchQueries.add(key)
+        }
+    }
+
+    private fun updateSearchSectionExhaustion(
+        section: String,
+        queries: List<String>
+    ) {
+        val cleanQueries = queries.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanQueries.isNotEmpty() &&
+            cleanQueries.all { "$section|$it" in exhaustedSearchQueries }
+        ) {
+            exhaustedSearchSections.add(section)
+        } else {
+            exhaustedSearchSections.remove(section)
+        }
+    }
+
+    private fun canLoadMoreSearchResults(section: String): Boolean {
+        return isExpandableSection(section) && section !in exhaustedSearchSections
+    }
 
     private fun cachedResponses(
         section: String,
@@ -3001,11 +3055,18 @@ class YouTube : MainAPI() {
         ttlMs: Long
     ) {
         if (items.isEmpty()) return
+        val uniqueItems = items.distinctBy { it.url }
+        val retainedItems =
+            if (section == "anime" || section == "religion") {
+                // These two categories keep growing through provider continuations.
+                uniqueItems
+            } else {
+                uniqueItems.take(MAX_CACHED_ITEMS)
+            }
+
         fastContentCache[section] = CachedResponses(
             expiresAt = System.currentTimeMillis() + ttlMs,
-            items = items
-                .distinctBy { it.url }
-                .take(MAX_CACHED_ITEMS)
+            items = retainedItems
         )
     }
 
@@ -3039,97 +3100,79 @@ class YouTube : MainAPI() {
     ): HomePageResponse {
 
         if (page <= 1) {
-            return newHomePageResponse(
-                emptyList(),
-                false
-            )
+            return newHomePageResponse(emptyList(), false)
         }
 
-        var all =
-            cachedResponses(
-                section,
-                section,
-                MAX_CACHED_ITEMS
-            )
+        var all = cachedResponses(section, section, Int.MAX_VALUE)
+        val skippedPages =
+            if (section == "anime" || section == "religion") {
+                skippedDeepSectionPages[section] ?: 0
+            } else {
+                0
+            }
+        val effectivePage = (page - skippedPages).coerceAtLeast(2)
+        val start = (effectivePage - 1) * FAST_VISIBLE_COUNT
+        var waitAttempts = 0
+        val needsDeepContinuation = section == "anime" || section == "religion"
+        val maxWaitAttempts =
+            if (needsDeepContinuation) MAX_CACHE_GROWTH_WAIT_ATTEMPTS else 1
+        val growthWaitMs =
+            if (needsDeepContinuation) ANIME_RELIGION_CACHE_GROWTH_WAIT_MS
+            else CACHE_GROWTH_WAIT_MS
 
-        val start =
-            (page - 1) *
-                FAST_VISIBLE_COUNT
-
-        /*
-         * When the user reaches the end of the currently cached 50-item
-         * window, immediately start the next 50-item background batch.
-         * This only happens because the user requested a later page by
-         * scrolling/continuing; it never runs continuously while idle.
-         */
         if (
-            isExpandableSection(section) &&
+            canLoadMoreSearchResults(section) &&
             start + FAST_VISIBLE_COUNT * 2 >= all.size
         ) {
             scheduleNextSectionBatch(section)
         }
 
-        /*
-         * If CloudStream asks for the next page before the background batch
-         * has finished, wait only briefly for the cache to grow. This keeps
-         * scrolling smooth without making the initial home page wait.
-         */
-        if (
-            isExpandableSection(section) &&
-            start >= all.size
+        // Wait for Anime/Religion continuation work rather than treating a slow
+        // background batch as the final page. Other categories retain the
+        // previous short wait and single-batch behavior.
+        while (
+            start >= all.size &&
+            canLoadMoreSearchResults(section) &&
+            waitAttempts < maxWaitAttempts
         ) {
-
-            val deadline =
-                System.currentTimeMillis() +
-                    CACHE_GROWTH_WAIT_MS
-
-            while (
-                System.currentTimeMillis() < deadline
-            ) {
-
-                all =
-                    cachedResponses(
-                        section,
-                        section,
-                        MAX_CACHED_ITEMS
-                    )
-
-                if (start < all.size) {
-                    break
-                }
-
-                kotlinx.coroutines.delay(80L)
+            if (!sectionBatchRunning.containsKey(section)) {
+                scheduleNextSectionBatch(section)
             }
+
+            val deadline = System.currentTimeMillis() + growthWaitMs
+            while (
+                System.currentTimeMillis() < deadline &&
+                start >= all.size &&
+                canLoadMoreSearchResults(section)
+            ) {
+                all = cachedResponses(section, section, Int.MAX_VALUE)
+                if (start < all.size || !sectionBatchRunning.containsKey(section)) break
+                kotlinx.coroutines.delay(100L)
+            }
+
+            all = cachedResponses(section, section, Int.MAX_VALUE)
+            waitAttempts++
         }
 
-        if (
-            all.isEmpty() ||
-            start >= all.size
-        ) {
+        if (all.isEmpty() || start >= all.size) {
+            val canContinue = canLoadMoreSearchResults(section)
+            if (canContinue && (section == "anime" || section == "religion")) {
+                skippedDeepSectionPages.merge(section, 1) { current, increment -> current + increment }
+            }
+            // Preserve the existing stop behavior for Music/Movies/Hindi Movies.
             return newHomePageResponse(
                 emptyList(),
-                false
+                canContinue && (section == "anime" || section == "religion")
             )
         }
 
-        val chunk =
-            all
-                .drop(start)
-                .take(FAST_VISIBLE_COUNT)
-
+        val chunk = all.drop(start).take(FAST_VISIBLE_COUNT)
         val hasMore =
-            start + chunk.size <
-                all.size ||
-                isExpandableSection(section)
+            start + chunk.size < all.size ||
+                canLoadMoreSearchResults(section)
 
         return newHomePageResponse(
-            listOf(
-                HomePageList(
-                    title,
-                    chunk,
-                    hasMore
-                )
-            ),
+            listOf(HomePageList(title, chunk, hasMore)),
             hasMore
         )
     }
@@ -3973,6 +4016,7 @@ class YouTube : MainAPI() {
     ): Boolean {
 
         return section == "anime" ||
+            section == "religion" ||
             section == "music" ||
             section == "movies" ||
             section == "hindi_movies"
@@ -4012,6 +4056,9 @@ class YouTube : MainAPI() {
 
                     "anime" ->
                         appendAnimeBatch()
+
+                    "religion" ->
+                        appendReligionBatch()
                 }
 
             } catch (_: Exception) {
@@ -4035,104 +4082,42 @@ class YouTube : MainAPI() {
         batchSize: Int
     ): List<InfoItem> {
 
-        val cleanQueries =
-            queries
-                .map {
-                    it.trim()
-                }
-                .filter {
-                    it.isNotBlank()
-                }
-                .distinct()
+        val cleanQueries = queries.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanQueries.isEmpty()) return emptyList()
 
-        if (cleanQueries.isEmpty()) {
-            return emptyList()
-        }
+        val results = mutableListOf<InfoItem>()
 
-        val results =
-            mutableListOf<InfoItem>()
-
-        for (
-            batch in cleanQueries.chunked(
-                batchSize
-            )
-        ) {
-
-            val batchResults =
-                coroutineScope {
-
-                    batch.map { query ->
-
-                        async(
-                            Dispatchers.IO
-                        ) {
-
-                            withTimeoutOrNull(
-                                8_000L
-                            ) {
-
-                                runCatching {
-
-                                    val key =
-                                        "$section|$query"
-
-                                    val extractor =
-                                        service.getSearchExtractor(
-                                            query
-                                        )
-
-                                    var next =
-                                        searchContinuationCache[
-                                            key
-                                        ]
-
-                                    /*
-                                     * If the initial background build did not
-                                     * get a continuation, initialize it and
-                                     * immediately request the second page.
-                                     */
-                                    if (next == null) {
-
-                                        extractor.fetchPage()
-
-                                        next =
-                                            extractor
-                                                .initialPage
-                                                .nextPage
-                                    }
-
-                                    if (next == null) {
-                                        return@runCatching emptyList<InfoItem>()
-                                    }
-
-                                    val page =
-                                        extractor.getPage(
-                                            next
-                                        )
-
-                                    if (page.nextPage != null) {
-                                        searchContinuationCache[
-                                            key
-                                        ] = page.nextPage
-                                    } else {
-                                        searchContinuationCache.remove(key)
-                                    }
-
-                                    page.items.toList()
-
-                                }.getOrElse {
-                                    emptyList()
+        for (batch in cleanQueries.chunked(batchSize)) {
+            val batchResults = coroutineScope {
+                batch.map { query ->
+                    async(Dispatchers.IO) {
+                        withTimeoutOrNull(8_000L) {
+                            runCatching {
+                                val key = "$section|$query"
+                                if (key in exhaustedSearchQueries) {
+                                    return@runCatching emptyList<InfoItem>()
                                 }
 
-                            } ?: emptyList()
+                                val extractor = service.getSearchExtractor(query)
+                                val next = searchContinuationCache[key]
 
-                        }
-                    }.awaitAll()
-                }
-
-            results.addAll(
-                batchResults.flatten()
-            )
+                                if (next == null) {
+                                    // Recover an initial page missed during warmup.
+                                    extractor.fetchPage()
+                                    val initialPage = extractor.initialPage
+                                    updateSearchContinuation(section, query, initialPage.nextPage)
+                                    initialPage.items.toList()
+                                } else {
+                                    val nextPage = extractor.getPage(next)
+                                    updateSearchContinuation(section, query, nextPage.nextPage)
+                                    nextPage.items.toList()
+                                }
+                            }.getOrElse { emptyList() }
+                        } ?: emptyList()
+                    }
+                }.awaitAll()
+            }
+            results.addAll(batchResults.flatten())
         }
 
         return results
@@ -4998,7 +4983,134 @@ class YouTube : MainAPI() {
     }
 
 
+    private data class ReligionSearchTask(
+        val query: String,
+        val show: BengaliDubbedShow?,
+        val language: ReligionLanguage
+    )
+
+    private fun religionSearchTasks(): List<ReligionSearchTask> {
+        val tasks = mutableListOf<ReligionSearchTask>()
+
+        for (show in bengaliDubbedShows) {
+            show.bengaliNames.take(3).forEach { title ->
+                tasks.add(ReligionSearchTask("$title playlist", show, ReligionLanguage.BENGALI))
+                tasks.add(ReligionSearchTask("$title full episodes playlist", show, ReligionLanguage.BENGALI))
+            }
+            show.hindiNames.take(2).forEach { title ->
+                tasks.add(ReligionSearchTask("$title playlist", show, ReligionLanguage.HINDI))
+                tasks.add(ReligionSearchTask("$title full episodes playlist", show, ReligionLanguage.HINDI))
+            }
+        }
+
+        for (query in additionalHindiReligionShows) {
+            tasks.add(ReligionSearchTask("$query playlist", null, ReligionLanguage.HINDI))
+            tasks.add(ReligionSearchTask("$query full episodes playlist", null, ReligionLanguage.HINDI))
+        }
+
+        return tasks.distinctBy { it.query }
+    }
+
+    private suspend fun appendReligionBatch() {
+        val tasks = religionSearchTasks()
+        if (tasks.isEmpty()) {
+            exhaustedSearchSections.add("religion")
+            return
+        }
+
+        // Process the first outstanding search cursors. Exhausted queries are
+        // removed from this queue, so no cursor is starved by a wrapping offset.
+        val selected = tasks
+            .filterNot { task -> "religion|${task.query}" in exhaustedSearchQueries }
+            .take(RELIGION_BACKGROUND_QUERY_BATCH_SIZE)
+
+        if (selected.isEmpty()) {
+            updateSearchSectionExhaustion("religion", tasks.map { it.query })
+            return
+        }
+
+        val nextQueryResults = coroutineScope {
+            selected.map { task ->
+                async(Dispatchers.IO) {
+                    task to fetchNextSearchItemsBatch("religion", listOf(task.query), 1)
+                }
+            }.awaitAll()
+        }
+
+        val current = cachedResponses("religion", "religion", Int.MAX_VALUE)
+        val seenUrls = current.mapNotNull { it.url }.toMutableSet()
+        val newCandidates = mutableListOf<ReligionPlaylistCandidate>()
+
+        for ((task, items) in nextQueryResults) {
+            for (item in items) {
+                if (item !is PlaylistInfoItem) continue
+
+                val title = item.name?.trim().orEmpty()
+                val url = item.url?.trim().orEmpty()
+                val uploader = item.uploaderName?.trim().orEmpty()
+
+                if (title.isBlank() || url.isBlank()) continue
+                if (!url.contains("playlist?list=", ignoreCase = true)) continue
+                if (url in seenUrls) continue
+
+                val candidate = when {
+                    task.show != null && task.language == ReligionLanguage.BENGALI -> {
+                        val show = task.show ?: continue
+                        if (!isValidBengaliDubbedPlaylist(title, uploader, show)) continue
+                        ReligionPlaylistCandidate(
+                            title, url, item.thumbnails.lastOrNull()?.url, uploader,
+                            ReligionLanguage.BENGALI, show.key,
+                            calculateBengaliPlaylistScore(title, uploader, show)
+                        )
+                    }
+
+                    task.show != null && task.language == ReligionLanguage.HINDI -> {
+                        val show = task.show ?: continue
+                        if (!isValidHindiPlaylist(title, uploader, show)) continue
+                        ReligionPlaylistCandidate(
+                            title, url, item.thumbnails.lastOrNull()?.url, uploader,
+                            ReligionLanguage.HINDI, show.key,
+                            calculateHindiPlaylistScore(title, uploader, show)
+                        )
+                    }
+
+                    else -> {
+                        if (!isValidGeneralHindiReligionPlaylist(title, uploader, task.query)) continue
+                        val seriesKey = detectReligionSeriesKey("${task.query} $title $uploader") ?: continue
+                        ReligionPlaylistCandidate(
+                            title, url, item.thumbnails.lastOrNull()?.url, uploader,
+                            ReligionLanguage.HINDI, seriesKey,
+                            calculateGeneralHindiScore(title, uploader)
+                        )
+                    }
+                }
+
+                if (seenUrls.add(candidate.url)) newCandidates.add(candidate)
+            }
+        }
+
+        updateSearchSectionExhaustion("religion", tasks.map { it.query })
+        if (newCandidates.isEmpty()) return
+
+        val newResults = newCandidates
+            .sortedWith(
+                compareBy<ReligionPlaylistCandidate> { it.language.ordinal }
+                    .thenByDescending { it.score }
+                    .thenBy { it.title.lowercase() }
+            )
+            .map { religionCandidateToSearchResponse(it) }
+
+        putCachedResponses(
+            "religion",
+            (current + newResults).distinctBy { it.url },
+            30 * 60 * 1000L
+        )
+    }
+
     private suspend fun getReligionPage(page: Int): HomePageResponse {
+        if (page <= 1) {
+            skippedDeepSectionPages.remove("religion")
+        }
         if (page > 1) {
             return getCachedHomePageChunk(
                 "religion",
@@ -5013,8 +5125,8 @@ class YouTube : MainAPI() {
                 buildReligionPageFull(1, fastMode = false, forceRefresh = true)
             }
             return newHomePageResponse(
-                listOf(HomePageList("Religion", cached.take(FAST_VISIBLE_COUNT), cached.size > FAST_VISIBLE_COUNT)),
-                false
+                listOf(HomePageList("Religion", cached.take(FAST_VISIBLE_COUNT), true)),
+                true
             )
         }
 
@@ -5231,12 +5343,6 @@ class YouTube : MainAPI() {
             )
         ) {
 
-            if (
-                hindiResults.size >= 30
-            ) {
-                break
-            }
-
             val found =
                 coroutineScope {
 
@@ -5257,12 +5363,6 @@ class YouTube : MainAPI() {
             ) {
 
                 if (
-                    hindiResults.size >= 30
-                ) {
-                    break
-                }
-
-                if (
                     !existingHindiKeys.add(
                         candidate.seriesKey
                     )
@@ -5275,6 +5375,11 @@ class YouTube : MainAPI() {
                 )
             }
         }
+
+        updateSearchSectionExhaustion(
+            "religion",
+            religionSearchTasks().map { it.query }
+        )
 
         val finalResults =
             mutableListOf<SearchResponse>()
@@ -5364,7 +5469,8 @@ class YouTube : MainAPI() {
         for (
             items in fetchSearchItemsInBatches(
                 queries,
-                4
+                4,
+                continuationSection = "religion"
             )
         ) {
 
@@ -5487,7 +5593,8 @@ class YouTube : MainAPI() {
         for (
             items in fetchSearchItemsInBatches(
                 queries,
-                4
+                4,
+                continuationSection = "religion"
             )
         ) {
 
@@ -5597,7 +5704,8 @@ class YouTube : MainAPI() {
                     "$query playlist",
                     "$query full episodes playlist"
                 ),
-                2
+                2,
+                continuationSection = "religion"
             ).flatten()
 
         val candidates =
@@ -5656,7 +5764,8 @@ class YouTube : MainAPI() {
             if (
                 !isValidGeneralHindiReligionPlaylist(
                     title,
-                    uploader
+                    uploader,
+                    query
                 )
             ) {
                 continue
@@ -5822,11 +5931,12 @@ class YouTube : MainAPI() {
 
     private fun isValidGeneralHindiReligionPlaylist(
         title: String,
-        uploader: String
+        uploader: String,
+        query: String = ""
     ): Boolean {
 
         val combined =
-            "$title $uploader"
+            "$title $uploader $query"
                 .lowercase()
 
         if (
