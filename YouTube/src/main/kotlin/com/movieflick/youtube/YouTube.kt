@@ -2496,7 +2496,8 @@ class YouTube : MainAPI() {
                         response = newTvSeriesSearchResponse(
                             latest.title,
                             rootUrl,
-                            TvType.TvSeries
+                            TvType.TvSeries,
+                            fix = false
                         ) {
                             posterUrl = latest.poster
                         },
@@ -2806,23 +2807,26 @@ class YouTube : MainAPI() {
             ?: throw RuntimeException("Invalid Anime season collection")
 
         val episodes = mutableListOf<Episode>()
-        val seenEpisodeUrls = mutableSetOf<String>()
+        val seenEpisodeIds = mutableSetOf<String>()
 
         for (seasonSource in payload.seasons.sortedBy { it.season }) {
-            val displaySeasonNumber = seasonSource.season
             val extractor = service.getPlaylistExtractor(seasonSource.url)
             extractor.fetchPage()
 
             var page = extractor.getInitialPage()
-            var pagesLoaded = 1
-            val maxPages = 25
             var seasonEpisodeIndex = 0
             val seasonEpisodes = mutableListOf<Pair<Int, Episode>>()
 
-            fun appendSeasonPage() {
+            fun appendSeasonPage(): Int {
+                var added = 0
                 for (item in page.items) {
-                    val episodeUrl = item.url?.trim().orEmpty()
-                    if (episodeUrl.isBlank() || !seenEpisodeUrls.add(episodeUrl)) continue
+                    val itemUrl = item.url?.trim().orEmpty()
+                    if (itemUrl.isBlank()) continue
+
+                    val normalizedUrl = canonicalYouTubeUrl(itemUrl)
+                    val videoId = videoIdFromUrl(normalizedUrl) ?: normalizedUrl
+                    val uniqueKey = "${seasonSource.season}:$videoId"
+                    if (!seenEpisodeIds.add(uniqueKey)) continue
 
                     seasonEpisodeIndex++
                     val title = item.name?.trim().orEmpty()
@@ -2835,27 +2839,36 @@ class YouTube : MainAPI() {
                         ?: seasonEpisodeIndex
 
                     seasonEpisodes.add(
-                        episodeNumber to newEpisode(episodeUrl) {
+                        episodeNumber to newEpisode(normalizedUrl) {
                             name = title.ifBlank { "Episode $episodeNumber" }
-                            season = displaySeasonNumber
+                            season = seasonSource.season
                             episode = episodeNumber
                             posterUrl = item.thumbnails.lastOrNull()?.url
                                 ?: seasonSource.poster
                         }
                     )
+                    added++
                 }
+                return added
             }
 
             appendSeasonPage()
 
-            while (page.hasNextPage() && pagesLoaded < maxPages) {
-                page = extractor.getPage(page.nextPage)
-                appendSeasonPage()
-                pagesLoaded++
+            while (page.hasNextPage()) {
+                val nextPage = runCatching {
+                    extractor.getPage(page.nextPage)
+                }.getOrNull() ?: break
+
+                page = nextPage
+                val added = appendSeasonPage()
+                if (added == 0) break
             }
 
-            // Episodes remain in ascending order inside their chronological season.
-            episodes.addAll(seasonEpisodes.sortedBy { it.first }.map { it.second })
+            episodes.addAll(
+                seasonEpisodes
+                    .sortedBy { it.first }
+                    .map { it.second }
+            )
         }
 
         if (episodes.isEmpty()) {
@@ -6912,80 +6925,66 @@ class YouTube : MainAPI() {
     private suspend fun loadVideo(
         url: String
     ): LoadResponse {
-
-        val extractor =
-            service.getStreamExtractor(
-                url
-            )
-
+        val extractor = service.getStreamExtractor(url)
         extractor.fetchPage()
 
-        val info =
-            StreamInfo.getInfo(
-                extractor
-            )
+        val title = runCatching { extractor.name }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "YouTube Video"
 
-        val isLive =
-            info.streamType
-                ?.name
-                ?.contains(
-                    "LIVE"
-                ) == true
+        val isLive = runCatching {
+            extractor.streamType.name.contains("LIVE", ignoreCase = true)
+        }.getOrDefault(false)
+
+        val description = runCatching {
+            extractor.description.content.toString()
+        }.getOrDefault("")
+
+        val poster = runCatching {
+            extractor.thumbnails.lastOrNull()?.url
+        }.getOrNull()
+
+        val durationSeconds = runCatching {
+            extractor.length
+        }.getOrDefault(0L)
+
+        val uploader = runCatching {
+            extractor.uploaderName
+        }.getOrDefault("")
+
+        val uploaderAvatar = runCatching {
+            extractor.uploaderAvatars.lastOrNull()?.url
+        }.getOrNull().orEmpty()
+
+        val tags = runCatching {
+            extractor.tags.take(5).toList()
+        }.getOrNull()
 
         return newMovieLoadResponse(
-            info.name,
+            title,
             url,
-            if (isLive) {
-                TvType.Live
-            } else {
-                TvType.Others
-            },
+            if (isLive) TvType.Live else TvType.Others,
             url
         ) {
+            plot = description
+            posterUrl = poster
 
-            plot =
-                info.description
-                    .content
-                    .toString()
-
-            posterUrl =
-                info.thumbnails
-                    .lastOrNull()
-                    ?.url
-
-            if (
-                info.duration > 0
-            ) {
-
-                duration =
-                    info.duration
-                        .toInt()
+            if (durationSeconds > 0L) {
+                duration = durationSeconds
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
             }
 
-            info.uploaderName
-                ?.takeIf {
-                    it.isNotBlank()
-                }
-                ?.let { uploader ->
+            if (uploader.isNotBlank()) {
+                actors = listOf(
+                    ActorData(
+                        Actor(uploader, uploaderAvatar)
+                    )
+                )
+            }
 
-                    actors =
-                        listOf(
-                            ActorData(
-                                Actor(
-                                    uploader,
-                                    info.uploaderAvatars
-                                        .lastOrNull()
-                                        ?.url
-                                        ?: ""
-                                )
-                            )
-                        )
-                }
-
-            tags =
-                info.tags
-                    ?.take(5)
-                    ?.toList()
+            this.tags = tags
         }
     }
 
@@ -7144,102 +7143,59 @@ class YouTube : MainAPI() {
     private suspend fun loadPlaylist(
         url: String
     ): LoadResponse {
-
-        val extractor =
-            service.getPlaylistExtractor(
-                url
-            )
-
+        val extractor = service.getPlaylistExtractor(url)
         extractor.fetchPage()
 
-        val playlistName =
-            extractor.name
-
-        val playlistDescription =
-            extractor.description
-                .content
-                .toString()
-
-        val playlistThumbnail =
-            extractor.thumbnails
-                .lastOrNull()
-                ?.url
-
-        val uploaderName =
+        val playlistName = extractor.name
+        val playlistDescription = runCatching {
+            extractor.description.content.toString()
+        }.getOrDefault("")
+        val playlistThumbnail = runCatching {
+            extractor.thumbnails.lastOrNull()?.url
+        }.getOrNull()
+        val uploaderName = runCatching {
             extractor.uploaderName
+        }.getOrDefault("")
 
-        val episodes =
-            mutableListOf<Episode>()
+        val episodes = mutableListOf<Episode>()
+        val seenVideoIds = mutableSetOf<String>()
 
-        /*
-         * First playlist page.
-         */
+        fun appendPageItems(items: List<StreamInfoItem>): Int {
+            var added = 0
+            for (item in items) {
+                val itemUrl = item.url?.trim().orEmpty()
+                if (itemUrl.isBlank()) continue
 
-        var page =
-            extractor.getInitialPage()
+                val normalizedUrl = canonicalYouTubeUrl(itemUrl)
+                val key = videoIdFromUrl(normalizedUrl) ?: normalizedUrl
+                if (!seenVideoIds.add(key)) continue
 
-        episodes.addAll(
-            page.items.map { item ->
-
-                newEpisode(
-                    item.url
-                ) {
-
-                    name =
-                        item.name
-
-                    posterUrl =
-                        item.thumbnails
-                            .lastOrNull()
-                            ?.url
-                }
-            }
-        )
-
-        /*
-         * Additional playlist pages.
-         */
-
-        var pagesLoaded =
-            1
-
-        /*
-         * Up to 25 pages so long playlists can expose
-         * many episodes.
-         */
-
-        val maxPages =
-            25
-
-        while (
-            page.hasNextPage() &&
-            pagesLoaded < maxPages
-        ) {
-
-            page =
-                extractor.getPage(
-                    page.nextPage
-                )
-
-            episodes.addAll(
-                page.items.map { item ->
-
-                    newEpisode(
-                        item.url
-                    ) {
-
-                        name =
-                            item.name
-
-                        posterUrl =
-                            item.thumbnails
-                                .lastOrNull()
-                                ?.url
+                val episodeName = item.name?.trim().orEmpty()
+                val episodeNumber = episodes.size + 1
+                episodes.add(
+                    newEpisode(normalizedUrl) {
+                        name = episodeName.ifBlank { "Episode $episodeNumber" }
+                        posterUrl = item.thumbnails.lastOrNull()?.url
                     }
-                }
-            )
+                )
+                added++
+            }
+            return added
+        }
 
-            pagesLoaded++
+        var page = extractor.getInitialPage()
+        appendPageItems(page.items)
+
+        // Continue until the extractor reports the end of the playlist.
+        // If a continuation repeats or fails, keep valid episodes already collected.
+        while (page.hasNextPage()) {
+            val nextPage = runCatching {
+                extractor.getPage(page.nextPage)
+            }.getOrNull() ?: break
+
+            val added = appendPageItems(nextPage.items)
+            if (added == 0) break
+            page = nextPage
         }
 
         return newTvSeriesLoadResponse(
@@ -7248,63 +7204,28 @@ class YouTube : MainAPI() {
             TvType.TvSeries,
             episodes
         ) {
+            plot = playlistDescription
+            posterUrl = playlistThumbnail
 
-            plot =
-                playlistDescription
+            tags = if (uploaderName.isNotBlank()) {
+                listOf("Channel: $uploaderName")
+            } else {
+                listOf("Playlist")
+            }
 
-            posterUrl =
-                playlistThumbnail
+            if (uploaderName.isNotBlank()) {
+                val uploaderAvatar = runCatching {
+                    extractor.uploaderAvatars.lastOrNull()?.url
+                }.getOrNull().orEmpty()
 
-            tags =
-                if (
-                    uploaderName.isNotBlank()
-                ) {
-
-                    listOf(
-                        "Channel: $uploaderName"
+                actors = listOf(
+                    ActorData(
+                        Actor(uploaderName, uploaderAvatar)
                     )
-
-                } else {
-
-                    listOf(
-                        "Playlist"
-                    )
-                }
-
-            if (
-                uploaderName.isNotBlank()
-            ) {
-
-                actors =
-                    listOf(
-                        ActorData(
-                            Actor(
-                                uploaderName,
-                                extractor
-                                    .uploaderAvatars
-                                    .lastOrNull()
-                                    ?.url
-                                    ?: ""
-                            )
-                        )
-                    )
+                )
             }
         }
     }
-
-    /*
-     * --------------------------------------------------
-     * PLAYBACK
-     * --------------------------------------------------
-     *
-     * IMPORTANT:
-     *
-     * VOD  -> DASH
-     * LIVE -> HLS
-     *
-     * Direct playback is kept.
-     * No proxy/server is added.
-     */
 
     override suspend fun loadLinks(
         data: String,
