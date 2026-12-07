@@ -13,6 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -1310,6 +1313,10 @@ class YouTube : MainAPI() {
     private val animeMetadataCache =
         ConcurrentHashMap<String, AniListAnimeMetadata>()
 
+    private val aniListRequestMutex = Mutex()
+    @Volatile
+    private var lastAniListRequestAt = 0L
+
     private fun animeLanguagePriority(
         title: String,
         uploader: String,
@@ -1397,14 +1404,22 @@ class YouTube : MainAPI() {
             URLEncoder.encode(payload.title, "UTF-8")
         )
 
-        payload.seasons.forEach { season ->
+        payload.seasons.sortedBy { it.season }.forEach { season ->
             lines.add(
                 listOf(
                     season.season.toString(),
                     URLEncoder.encode(season.title, "UTF-8"),
                     URLEncoder.encode(season.url, "UTF-8"),
                     URLEncoder.encode(season.poster.orEmpty(), "UTF-8"),
-                    season.languagePriority.toString()
+                    season.languagePriority.toString(),
+                    season.mediaId?.toString().orEmpty(),
+                    URLEncoder.encode(season.mediaFormat.orEmpty(), "UTF-8"),
+                    season.seasonYear?.toString().orEmpty(),
+                    season.startYear?.toString().orEmpty(),
+                    season.startMonth?.toString().orEmpty(),
+                    season.startDay?.toString().orEmpty(),
+                    season.prequelIds.sorted().joinToString(","),
+                    season.sequelIds.sorted().joinToString(",")
                 ).joinToString("\t")
             )
         }
@@ -1432,6 +1447,18 @@ class YouTube : MainAPI() {
 
             if (title.isBlank()) return null
 
+            fun parseOptionalInt(fields: List<String>, index: Int): Int? =
+                fields.getOrNull(index)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.toIntOrNull()
+
+            fun parseIds(fields: List<String>, index: Int): Set<Int> =
+                fields.getOrNull(index)
+                    .orEmpty()
+                    .split(",")
+                    .mapNotNull { it.toIntOrNull() }
+                    .toSet()
+
             val seasons = lines.drop(1).mapNotNull { line ->
                 val fields = line.split("\t")
                 if (fields.size < 5) return@mapNotNull null
@@ -1455,13 +1482,258 @@ class YouTube : MainAPI() {
                     title = seasonTitle,
                     url = playlistUrl,
                     poster = poster,
-                    languagePriority = language
+                    languagePriority = language,
+                    mediaId = parseOptionalInt(fields, 5),
+                    mediaFormat = fields.getOrNull(6)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { URLDecoder.decode(it, "UTF-8") },
+                    seasonYear = parseOptionalInt(fields, 7),
+                    startYear = parseOptionalInt(fields, 8),
+                    startMonth = parseOptionalInt(fields, 9),
+                    startDay = parseOptionalInt(fields, 10),
+                    prequelIds = parseIds(fields, 11),
+                    sequelIds = parseIds(fields, 12)
                 )
-            }.distinctBy { it.season }.sortedByDescending { it.season }
+            }.distinctBy { it.season }.sortedBy { it.season }
 
             if (seasons.size < 2) null else AnimeSeriesPayload(title, seasons)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun isAnimeSeasonFormat(format: String?): Boolean {
+        return format?.uppercase() in setOf("TV", "TV_SHORT", "ONA", "OVA")
+    }
+
+    private fun metadataMatchScore(
+        candidateTitle: String,
+        metadataTitles: List<String>
+    ): Int {
+        val candidate = normalizeAnimeSeriesKey(candidateTitle)
+        if (candidate.isBlank()) return 0
+
+        val candidateTokens = candidate.split(" ").filter { it.isNotBlank() }.toSet()
+        var best = 0
+
+        for (title in metadataTitles) {
+            val normalized = normalizeAnimeSeriesKey(title)
+            if (normalized.isBlank()) continue
+
+            val score = when {
+                normalized == candidate -> 100
+                normalized.contains(candidate) || candidate.contains(normalized) -> 88
+                else -> {
+                    val tokens = normalized.split(" ").filter { it.isNotBlank() }.toSet()
+                    val overlap = candidateTokens.intersect(tokens).size
+                    if (candidateTokens.isEmpty() || tokens.isEmpty()) 0
+                    else ((overlap.toDouble() / maxOf(candidateTokens.size, tokens.size)) * 100)
+                        .toInt()
+                }
+            }
+
+            best = maxOf(best, score)
+        }
+
+        return best
+    }
+
+    private suspend fun fetchAniListMetadataBatch(
+        titles: List<String>
+    ): Map<String, AniListAnimeMetadata> {
+        if (titles.isEmpty()) return emptyMap()
+
+        val variableNames = titles.indices.map { "search$it" }
+        val variables = JSONObject()
+        titles.forEachIndexed { index, title ->
+            variables.put(variableNames[index], title)
+        }
+
+        val query = buildString {
+            append("query(")
+            append(variableNames.joinToString(",") { "$$it: String!" })
+            append("){")
+            titles.indices.forEach { index ->
+                val variable = variableNames[index]
+                append(
+                    """
+                    q$index: Page(page: 1, perPage: 10) {
+                      media(search: $$variable, type: ANIME, sort: SEARCH_MATCH) {
+                        id
+                        title { english romaji native }
+                        synonyms
+                        format
+                        seasonYear
+                        startDate { year month day }
+                        relations {
+                          edges {
+                            relationType
+                            node { id format }
+                          }
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                )
+            }
+            append("}")
+        }
+
+        val requestBody = JSONObject()
+            .put("query", query)
+            .put("variables", variables)
+            .toString()
+            .toRequestBody(RequestBodyTypes.JSON.toMediaTypeOrNull())
+
+        val response = runCatching {
+            aniListRequestMutex.withLock {
+                val now = System.currentTimeMillis()
+                val waitMs = (ANILIST_MIN_REQUEST_INTERVAL_MS -
+                    (now - lastAniListRequestAt)).coerceAtLeast(0L)
+                if (waitMs > 0L) delay(waitMs)
+                lastAniListRequestAt = System.currentTimeMillis()
+
+                withTimeoutOrNull(ANILIST_REQUEST_TIMEOUT_MS) {
+                    app.post(
+                        ANILIST_GRAPHQL_URL,
+                        requestBody = requestBody,
+                        headers = mapOf(
+                            "Content-Type" to "application/json",
+                            "Accept" to "application/json",
+                            "User-Agent" to "Movie-Flick-YouTube/1.0"
+                        )
+                    )
+                }
+            }
+        }.getOrNull() ?: return emptyMap()
+
+        return runCatching {
+            val root = JSONObject(response.text)
+            val data = root.optJSONObject("data") ?: return@runCatching emptyMap()
+
+            val resolved = linkedMapOf<String, AniListAnimeMetadata>()
+
+            titles.forEachIndexed { index, searchTitle ->
+                val mediaItems = data
+                    .optJSONObject("q$index")
+                    ?.optJSONArray("media")
+                    ?: return@forEachIndexed
+
+                var bestMetadata: AniListAnimeMetadata? = null
+                var bestScore = 0
+
+                for (mediaIndex in 0 until mediaItems.length()) {
+                    val media = mediaItems.optJSONObject(mediaIndex) ?: continue
+                    val id = media.optInt("id", 0)
+                    if (id <= 0) continue
+
+                    val titleObject = media.optJSONObject("title")
+                    val metadataTitles = mutableListOf<String>()
+                    listOf("english", "romaji", "native").forEach { field ->
+                        titleObject?.optString(field)
+                            ?.takeIf { !it.isNullOrBlank() && it != "null" }
+                            ?.let(metadataTitles::add)
+                    }
+
+                    val synonyms = media.optJSONArray("synonyms")
+                    if (synonyms != null) {
+                        for (synonymIndex in 0 until synonyms.length()) {
+                            synonyms.optString(synonymIndex)
+                                ?.takeIf { !it.isNullOrBlank() && it != "null" }
+                                ?.let(metadataTitles::add)
+                        }
+                    }
+
+                    val score = metadataMatchScore(searchTitle, metadataTitles)
+                    if (score <= bestScore || score < ANILIST_MIN_TITLE_MATCH_SCORE) continue
+
+                    val startDate = media.optJSONObject("startDate")
+                    val prequelIds = linkedSetOf<Int>()
+                    val sequelIds = linkedSetOf<Int>()
+                    val edges = media
+                        .optJSONObject("relations")
+                        ?.optJSONArray("edges")
+
+                    if (edges != null) {
+                        for (edgeIndex in 0 until edges.length()) {
+                            val edge = edges.optJSONObject(edgeIndex) ?: continue
+                            val relationType = edge.optString("relationType")
+                            val node = edge.optJSONObject("node") ?: continue
+                            val relatedId = node.optInt("id", 0)
+                            if (relatedId <= 0 || !isAnimeSeasonFormat(node.optString("format"))) {
+                                continue
+                            }
+
+                            when (relationType) {
+                                "PREQUEL" -> prequelIds.add(relatedId)
+                                "SEQUEL" -> sequelIds.add(relatedId)
+                            }
+                        }
+                    }
+
+                    val canonicalTitle = metadataTitles.firstOrNull()
+                    bestMetadata = AniListAnimeMetadata(
+                        mediaId = id,
+                        titles = metadataTitles,
+                        format = media.optString("format").takeIf { it.isNotBlank() && it != "null" },
+                        seasonYear = media.optInt("seasonYear", 0).takeIf { it in 1900..2100 },
+                        startYear = startDate?.optInt("year", 0)?.takeIf { it in 1900..2100 },
+                        startMonth = startDate?.optInt("month", 0)?.takeIf { it in 1..12 },
+                        startDay = startDate?.optInt("day", 0)?.takeIf { it in 1..31 },
+                        prequelIds = prequelIds,
+                        sequelIds = sequelIds
+                    )
+                    bestScore = score
+                    if (!canonicalTitle.isNullOrBlank()) {
+                        // Metadata titles are retained in the cache; the candidate is
+                        // later decorated with the best-matching canonical title.
+                    }
+                }
+
+                bestMetadata?.let { metadata ->
+                    resolved[normalizeAnimeSeriesKey(searchTitle)] = metadata
+                }
+            }
+
+            resolved
+        }.getOrElse { emptyMap() }
+    }
+
+    private suspend fun enrichAnimePlaylistMetadata(
+        candidates: List<AnimePlaylistCandidate>
+    ): List<AnimePlaylistCandidate> {
+        val uniqueTitles = candidates
+            .map { it.seriesTitle.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { normalizeAnimeSeriesKey(it) }
+
+        val missingTitles = uniqueTitles.filter {
+            normalizeAnimeSeriesKey(it) !in animeMetadataCache
+        }
+
+        for (batch in missingTitles.chunked(ANILIST_QUERY_BATCH_SIZE)) {
+            val fetched = fetchAniListMetadataBatch(batch)
+            fetched.forEach { (key, value) ->
+                animeMetadataCache[key] = value
+            }
+        }
+
+        return candidates.map { candidate ->
+            val metadata = animeMetadataCache[
+                normalizeAnimeSeriesKey(candidate.seriesTitle)
+            ] ?: return@map candidate
+
+            candidate.copy(
+                mediaId = metadata.mediaId,
+                prequelIds = metadata.prequelIds,
+                sequelIds = metadata.sequelIds,
+                mediaFormat = metadata.format,
+                seasonYear = metadata.seasonYear,
+                startYear = metadata.startYear,
+                startMonth = metadata.startMonth,
+                startDay = metadata.startDay,
+                canonicalTitle = metadata.titles.firstOrNull()
+            )
         }
     }
 
@@ -2090,6 +2362,11 @@ class YouTube : MainAPI() {
         const val CORE_BACKGROUND_START_DELAY_MS = 500L
         const val CACHE_GROWTH_WAIT_MS = 1800L
         const val ANIME_SERIES_URL_PREFIX = "movieflickanime://series/"
+        const val ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
+        const val ANILIST_QUERY_BATCH_SIZE = 12
+        const val ANILIST_REQUEST_TIMEOUT_MS = 8000L
+        const val ANILIST_MIN_REQUEST_INTERVAL_MS = 2100L
+        const val ANILIST_MIN_TITLE_MATCH_SCORE = 62
 
         // Starts the four heavy home sections together only after the first
         // visible home content has had a chance to render.
