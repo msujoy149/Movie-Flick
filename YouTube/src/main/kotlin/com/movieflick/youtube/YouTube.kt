@@ -2211,6 +2211,78 @@ class YouTube : MainAPI() {
         return ordered.distinctBy { it.url }
     }
 
+    private fun animeCandidatesFromCachedHome(
+        cachedItems: List<SearchResponse>
+    ): Pair<List<AnimeMovieCandidate>, List<AnimePlaylistCandidate>> {
+        val movies = mutableListOf<AnimeMovieCandidate>()
+        val playlists = mutableListOf<AnimePlaylistCandidate>()
+
+        for (item in cachedItems) {
+            val groupedPayload = decodeAnimeSeriesUrl(item.url)
+            if (groupedPayload != null) {
+                val seriesTitle = groupedPayload.title
+                val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
+
+                for (season in groupedPayload.seasons) {
+                    playlists.add(
+                        AnimePlaylistCandidate(
+                            title = season.title,
+                            url = season.url,
+                            poster = season.poster,
+                            uploader = "",
+                            languagePriority = season.languagePriority,
+                            seasonNumber = season.season,
+                            seriesTitle = seriesTitle,
+                            seriesKey = seriesKey,
+                            mediaId = season.mediaId,
+                            prequelIds = season.prequelIds,
+                            sequelIds = season.sequelIds,
+                            mediaFormat = season.mediaFormat,
+                            seasonYear = season.seasonYear,
+                            startYear = season.startYear,
+                            startMonth = season.startMonth,
+                            startDay = season.startDay,
+                            canonicalTitle = seriesTitle
+                        )
+                    )
+                }
+            } else if (item.url.contains("playlist?list=", ignoreCase = true)) {
+                val title = item.name?.trim().orEmpty()
+                val seriesTitle = animeSeriesDisplayTitle(title)
+                val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
+
+                if (title.isNotBlank() && seriesKey.isNotBlank()) {
+                    playlists.add(
+                        AnimePlaylistCandidate(
+                            title = title,
+                            url = item.url,
+                            poster = item.posterUrl,
+                            uploader = "",
+                            languagePriority = animeLanguagePriority(title, "", 2),
+                            seasonNumber = extractAnimeSeasonNumber(title),
+                            seriesTitle = seriesTitle,
+                            seriesKey = seriesKey
+                        )
+                    )
+                }
+            } else {
+                val title = item.name?.trim().orEmpty()
+                if (title.isNotBlank() && item.url.isNotBlank()) {
+                    movies.add(
+                        AnimeMovieCandidate(
+                            title = title,
+                            url = item.url,
+                            poster = item.posterUrl,
+                            languagePriority = animeLanguagePriority(title, "", 2)
+                        )
+                    )
+                }
+            }
+        }
+
+        return movies.distinctBy { it.url } to playlists.distinctBy { it.url }
+    }
+
     /*
      * --------------------------------------------------
      * ANIME NEXT BATCH
@@ -2223,8 +2295,14 @@ class YouTube : MainAPI() {
             MAX_CACHED_ITEMS
         )
 
-        val existingUrls = animeSourceMovies.keys +
-            animeSourcePlaylists.keys
+        val (cachedMovies, cachedPlaylists) = animeCandidatesFromCachedHome(current)
+        val knownUrls = mutableSetOf<String>().apply {
+            addAll(current.map { it.url })
+            addAll(cachedMovies.map { it.url })
+            addAll(cachedPlaylists.map { it.url })
+            addAll(animeSourceMovies.keys)
+            addAll(animeSourcePlaylists.keys)
+        }
 
         val newMovies = mutableListOf<AnimeMovieCandidate>()
         val newPlaylists = mutableListOf<AnimePlaylistCandidate>()
@@ -2255,10 +2333,11 @@ class YouTube : MainAPI() {
                         val uploader = item.uploaderName?.trim().orEmpty()
 
                         if (title.isBlank() || url.isBlank()) continue
-                        if (url in existingUrls) continue
+                        if (url in knownUrls) continue
                         if (!isAnimeCandidate(title, uploader)) continue
                         if (containsAny(title, listOf("episode", "ep.", "season"))) continue
 
+                        knownUrls.add(url)
                         newMovies.add(
                             AnimeMovieCandidate(
                                 title,
@@ -2277,7 +2356,7 @@ class YouTube : MainAPI() {
                         val uploader = item.uploaderName?.trim().orEmpty()
 
                         if (title.isBlank() || url.isBlank()) continue
-                        if (url in existingUrls) continue
+                        if (url in knownUrls) continue
                         if (!url.contains("playlist?list=", ignoreCase = true)) continue
                         if (!isAnimeCandidate(title, uploader)) continue
 
@@ -2285,6 +2364,7 @@ class YouTube : MainAPI() {
                         val seriesKey = normalizeAnimeSeriesKey(seriesTitle)
                         if (seriesKey.isBlank()) continue
 
+                        knownUrls.add(url)
                         newPlaylists.add(
                             AnimePlaylistCandidate(
                                 title = title,
@@ -2309,14 +2389,19 @@ class YouTube : MainAPI() {
             }
         }
 
-        newMovies.distinctBy { it.url }.forEach {
-            animeSourceMovies[it.url] = it
-        }
-        newPlaylists.distinctBy { it.url }.forEach {
-            animeSourcePlaylists[it.url] = it
-        }
-
         if (newMovies.isEmpty() && newPlaylists.isEmpty()) return
+
+        val allMovies = (cachedMovies + animeSourceMovies.values + newMovies)
+            .distinctBy { it.url }
+        val playlistsToEnrich = (cachedPlaylists + animeSourcePlaylists.values + newPlaylists)
+            .distinctBy { it.url }
+        val allPlaylists = enrichAnimePlaylistMetadata(playlistsToEnrich)
+
+        animeSourceMovies.clear()
+        allMovies.forEach { animeSourceMovies[it.url] = it }
+
+        animeSourcePlaylists.clear()
+        allPlaylists.forEach { animeSourcePlaylists[it.url] = it }
 
         val rebuilt = buildAnimeHomeResults(
             animeSourceMovies.values.toList(),
@@ -2392,8 +2477,7 @@ class YouTube : MainAPI() {
                 pagesLoaded++
             }
 
-            // Keep the latest season first in the season selector, but episodes
-            // inside each selected season remain in ascending episode order.
+            // Episodes remain in ascending order inside their chronological season.
             episodes.addAll(seasonEpisodes.sortedBy { it.first }.map { it.second })
         }
 
