@@ -2429,6 +2429,10 @@ class YouTube : MainAPI() {
                     )
                 )
 
+                val latestSortKey = (latest.startYear ?: latest.seasonYear ?: 0) * 10000 +
+                    (latest.startMonth ?: 0) * 100 +
+                    (latest.startDay ?: 0)
+
                 seriesCards.add(
                     AnimeSeriesCard(
                         response = newTvSeriesSearchResponse(
@@ -2441,9 +2445,8 @@ class YouTube : MainAPI() {
                         languagePriority = seasonSources.minOf {
                             it.languagePriority
                         },
-                        latestSeason = (latest.startYear ?: latest.seasonYear ?: 0) * 10000 +
-                            (latest.startMonth ?: 0) * 100 +
-                            (latest.startDay ?: 0),
+                        latestSeason = latestSortKey.takeIf { it > 0 }
+                            ?: (latest.seasonNumber ?: seasonSources.size),
                         identity = identity
                     )
                 )
