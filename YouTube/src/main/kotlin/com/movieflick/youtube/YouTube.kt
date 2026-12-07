@@ -30,8 +30,6 @@ import java.net.URLEncoder
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody.Companion.toRequestBody
 
 class YouTube : MainAPI() {
 
@@ -2714,8 +2712,7 @@ class YouTube : MainAPI() {
 
                     val normalizedUrl = canonicalYouTubeUrl(itemUrl)
                     val videoId = videoIdFromUrl(normalizedUrl) ?: normalizedUrl
-                    val uniqueKey = "${seasonSource.season}:$videoId"
-                    if (!seenEpisodeIds.add(uniqueKey)) continue
+                    if (!seenEpisodeIds.add(videoId)) continue
 
                     seasonEpisodeIndex++
                     val title = item.name?.trim().orEmpty()
@@ -6720,7 +6717,7 @@ class YouTube : MainAPI() {
         url: String
     ): LoadResponse {
 
-        if (url.startsWith(ANIME_SERIES_URL_PREFIX)) {
+        if (url.contains(ANIME_SERIES_URL_PREFIX)) {
             return loadGroupedAnimeSeries(url)
         }
 
@@ -7072,6 +7069,7 @@ class YouTube : MainAPI() {
                 episodes.add(
                     newEpisode(normalizedUrl) {
                         name = episodeName.ifBlank { "Episode $episodeNumber" }
+                        episode = episodeNumber
                         posterUrl = item.thumbnails.lastOrNull()?.url
                     }
                 )
