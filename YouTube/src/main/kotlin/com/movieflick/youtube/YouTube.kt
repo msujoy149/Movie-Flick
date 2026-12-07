@@ -1271,16 +1271,7 @@ class YouTube : MainAPI() {
         val title: String,
         val url: String,
         val poster: String?,
-        val languagePriority: Int,
-        val mediaId: Int? = null,
-        val mediaFormat: String? = null,
-        val seasonYear: Int? = null,
-        val startYear: Int? = null,
-        val startMonth: Int? = null,
-        val startDay: Int? = null,
-        val prequelIds: Set<Int> = emptySet(),
-        val sequelIds: Set<Int> = emptySet(),
-        val relatedMedia: List<AnimeRelatedMedia> = emptyList()
+        val languagePriority: Int
     )
 
     private data class AniListAnimeMetadata(
@@ -1440,16 +1431,7 @@ class YouTube : MainAPI() {
                     URLEncoder.encode(season.title, "UTF-8"),
                     URLEncoder.encode(season.url, "UTF-8"),
                     URLEncoder.encode(season.poster.orEmpty(), "UTF-8"),
-                    season.languagePriority.toString(),
-                    season.mediaId?.toString().orEmpty(),
-                    URLEncoder.encode(season.mediaFormat.orEmpty(), "UTF-8"),
-                    season.seasonYear?.toString().orEmpty(),
-                    season.startYear?.toString().orEmpty(),
-                    season.startMonth?.toString().orEmpty(),
-                    season.startDay?.toString().orEmpty(),
-                    season.prequelIds.sorted().joinToString(","),
-                    season.sequelIds.sorted().joinToString(","),
-                    encodeAnimeRelatedMedia(season.relatedMedia)
+                    season.languagePriority.toString()
                 ).joinToString("\t")
             )
         }
@@ -1458,74 +1440,19 @@ class YouTube : MainAPI() {
             URLEncoder.encode(lines.joinToString("\n"), "UTF-8")
     }
 
-    private fun encodeAnimeRelatedMedia(
-        related: List<AnimeRelatedMedia>
-    ): String {
-        if (related.isEmpty()) return ""
-
-        val encodedRows = related.map { item ->
-            listOf(
-                item.mediaId.toString(),
-                item.sourceMediaId.toString(),
-                item.relationType,
-                URLEncoder.encode(item.format.orEmpty(), "UTF-8"),
-                item.seasonYear?.toString().orEmpty(),
-                item.startYear?.toString().orEmpty(),
-                item.startMonth?.toString().orEmpty(),
-                item.startDay?.toString().orEmpty(),
-                item.titles.map { URLEncoder.encode(it, "UTF-8") }
-                    .joinToString(",")
-            ).joinToString("|")
-        }
-
-        return URLEncoder.encode(encodedRows.joinToString(";"), "UTF-8")
-    }
-
-    private fun decodeAnimeRelatedMedia(
-        encoded: String?
-    ): List<AnimeRelatedMedia> {
-        if (encoded.isNullOrBlank()) return emptyList()
-
-        return runCatching {
-            val raw = URLDecoder.decode(encoded, "UTF-8")
-            raw.split(";").mapNotNull { row ->
-                val fields = row.split("|")
-                if (fields.size < 9) return@mapNotNull null
-
-                val mediaId = fields[0].toIntOrNull() ?: return@mapNotNull null
-                val sourceMediaId = fields[1].toIntOrNull() ?: return@mapNotNull null
-                val titles = fields[8]
-                    .split(",")
-                    .filter { it.isNotBlank() }
-                    .map { URLDecoder.decode(it, "UTF-8") }
-
-                AnimeRelatedMedia(
-                    mediaId = mediaId,
-                    sourceMediaId = sourceMediaId,
-                    titles = titles,
-                    relationType = fields[2],
-                    format = URLDecoder.decode(fields[3], "UTF-8")
-                        .takeIf { it.isNotBlank() },
-                    seasonYear = fields[4].toIntOrNull(),
-                    startYear = fields[5].toIntOrNull(),
-                    startMonth = fields[6].toIntOrNull(),
-                    startDay = fields[7].toIntOrNull()
-                )
-            }
-        }.getOrElse { emptyList() }
-    }
-
     private fun decodeAnimeSeriesUrl(
         url: String
     ): AnimeSeriesPayload? {
         return try {
-            if (!url.startsWith(ANIME_SERIES_URL_PREFIX)) return null
+            val rawUrl = url.trim()
+            val internalUrlIndex = rawUrl.indexOf(ANIME_SERIES_URL_PREFIX)
+            if (internalUrlIndex < 0) return null
 
-            val raw = URLDecoder.decode(
-                url.removePrefix(ANIME_SERIES_URL_PREFIX),
-                "UTF-8"
-            )
+            val encodedPayload = rawUrl.substring(
+                internalUrlIndex + ANIME_SERIES_URL_PREFIX.length
+            ).substringBefore("?").substringBefore("#")
 
+            val raw = URLDecoder.decode(encodedPayload, "UTF-8")
             val lines = raw.split("\n")
             val title = URLDecoder.decode(
                 lines.firstOrNull().orEmpty(),
@@ -1533,18 +1460,6 @@ class YouTube : MainAPI() {
             ).trim()
 
             if (title.isBlank()) return null
-
-            fun parseOptionalInt(fields: List<String>, index: Int): Int? =
-                fields.getOrNull(index)
-                    ?.takeIf { it.isNotBlank() }
-                    ?.toIntOrNull()
-
-            fun parseIds(fields: List<String>, index: Int): Set<Int> =
-                fields.getOrNull(index)
-                    .orEmpty()
-                    .split(",")
-                    .mapNotNull { it.toIntOrNull() }
-                    .toSet()
 
             val seasons = lines.drop(1).mapNotNull { line ->
                 val fields = line.split("\t")
@@ -1569,18 +1484,7 @@ class YouTube : MainAPI() {
                     title = seasonTitle,
                     url = playlistUrl,
                     poster = poster,
-                    languagePriority = language,
-                    mediaId = parseOptionalInt(fields, 5),
-                    mediaFormat = fields.getOrNull(6)
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { URLDecoder.decode(it, "UTF-8") },
-                    seasonYear = parseOptionalInt(fields, 7),
-                    startYear = parseOptionalInt(fields, 8),
-                    startMonth = parseOptionalInt(fields, 9),
-                    startDay = parseOptionalInt(fields, 10),
-                    prequelIds = parseIds(fields, 11),
-                    sequelIds = parseIds(fields, 12),
-                    relatedMedia = decodeAnimeRelatedMedia(fields.getOrNull(13))
+                    languagePriority = language
                 )
             }.distinctBy { it.season }.sortedBy { it.season }
 
@@ -2446,16 +2350,7 @@ class YouTube : MainAPI() {
                         title = candidate.title,
                         url = candidate.url,
                         poster = candidate.poster,
-                        languagePriority = candidate.languagePriority,
-                        mediaId = candidate.mediaId,
-                        mediaFormat = candidate.mediaFormat,
-                        seasonYear = candidate.seasonYear,
-                        startYear = candidate.startYear,
-                        startMonth = candidate.startMonth,
-                        startDay = candidate.startDay,
-                        prequelIds = candidate.prequelIds,
-                        sequelIds = candidate.sequelIds,
-                        relatedMedia = candidate.relatedMedia
+                        languagePriority = candidate.languagePriority
                     )
                 }
 
@@ -2608,15 +2503,6 @@ class YouTube : MainAPI() {
                             seasonNumber = season.season,
                             seriesTitle = seriesTitle,
                             seriesKey = seriesKey,
-                            mediaId = season.mediaId,
-                            prequelIds = season.prequelIds,
-                            sequelIds = season.sequelIds,
-                            relatedMedia = season.relatedMedia,
-                            mediaFormat = season.mediaFormat,
-                            seasonYear = season.seasonYear,
-                            startYear = season.startYear,
-                            startMonth = season.startMonth,
-                            startDay = season.startDay,
                             canonicalTitle = seriesTitle
                         )
                     )
