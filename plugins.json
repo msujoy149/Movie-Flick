@@ -254,11 +254,11 @@
     "name": "OnlineMovies"
   },
   {
-    "jarFileSize": 643892,
-    "fileHash": "sha256-491f9be1046bfefb55c49880441a2f5fbf4f182f2830296f8ae11033cdd8c69f",
+    "jarFileSize": 766722,
+    "fileHash": "sha256-744c806d64dc710511e4740cdd1c1959f329679ad238b70251ef3282b38b45d5",
     "apiVersion": 1,
     "repositoryUrl": "https://github.com/msujoy149/Movie-Flick",
-    "fileSize": 101031,
+    "fileSize": 132718,
     "status": 1,
     "language": "hi",
     "authors": [
@@ -275,7 +275,7 @@
     "description": "YouTube provider for Movie-Flick",
     "url": "https://raw.githubusercontent.com/msujoy149/Movie-Flick/builds/YouTube.cs3",
     "name": "YouTube",
-    "jarHash": "sha256-9668078fd1115bff168264a0ed7fef7e2349bac81f8c5a25da2a7f4473411a1d"
+    "jarHash": "sha256-892a18ee54e0aba4902a6e3c0072715a15af8360504a23dbb37ef88935fbe06d"
   },
   {
     "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fb/YouTube_Kids_LogoVector.svg/512px-YouTube_Kids_LogoVector.svg.png",
