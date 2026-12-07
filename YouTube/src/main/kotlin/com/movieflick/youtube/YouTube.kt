@@ -44,7 +44,7 @@ class YouTube : MainAPI() {
      */
 
     override val mainPage = mainPageOf(
-        "trending_movies_and_shows" to "Movie Trailers",
+        "anime" to "Anime",
         "music_india" to "Trending Music Videos",
         "movies" to "Movies",
         "hindi_movies" to "Hindi Movies",
@@ -317,6 +317,43 @@ class YouTube : MainAPI() {
         "latest Hindi full movie",
         "Hindi blockbuster full movie",
         "new Hindi dubbed movie 2026"
+    )
+
+    /*
+     * --------------------------------------------------
+     * ANIME / CARTOONS
+     * --------------------------------------------------
+     * Covers anime episodes, series playlists, animated films and cartoons.
+     */
+    private val animeQueries = listOf(
+        "anime full episodes official",
+        "Japanese anime full episodes",
+        "anime series episode 1 full episode",
+        "anime movies full movie",
+        "Hindi dubbed anime full episodes",
+        "English dubbed anime full episodes",
+        "cartoon full episodes official",
+        "animated series full episodes",
+        "anime playlist complete episodes",
+        "animated movies full movie"
+    )
+
+    private val animeExcludeKeywords = listOf(
+        "amv", "edit", "fan edit", "reaction", "review", "explained",
+        "recap", "trailer", "teaser", "shorts", "short video", "status",
+        "gameplay", "walkthrough", "ost", "soundtrack", "opening song",
+        "ending song", "compilation", "top 10", "tier list"
+    )
+
+    private val animeContentKeywords = listOf(
+        "anime", "cartoon", "animation", "animated", "episode", "episodes",
+        "full ep", "ep 1", "ep. 1", "movie", "film", "naruto", "one piece",
+        "dragon ball", "doraemon", "shinchan", "pokemon", "boruto",
+        "detective conan", "case closed", "jujutsu kaisen", "demon slayer",
+        "attack on titan", "my hero academia", "death note", "bleach",
+        "black clover", "spy x family", "solo leveling", "fairy tail",
+        "sailor moon", "captain tsubasa", "beyblade", "digimon", "ben 10",
+        "tom and jerry", "scooby doo", "masha and the bear", "peppa pig"
     )
 
     private val bangladeshKeywords = listOf(
@@ -962,6 +999,9 @@ class YouTube : MainAPI() {
     private val religionHomeCache =
         ConcurrentHashMap<String, TimedHomeCache>()
 
+    private val animeHomeCache =
+        ConcurrentHashMap<String, TimedHomeCache>()
+
     private fun getCachedHomePage(
         cache: ConcurrentHashMap<String, TimedHomeCache>,
         key: String
@@ -1152,6 +1192,150 @@ class YouTube : MainAPI() {
 
     /*
      * --------------------------------------------------
+     * ANIME HOME SECTION
+     * --------------------------------------------------
+     */
+
+    private fun isAnimeCandidate(title: String, uploader: String): Boolean {
+        val combined = "$title $uploader"
+        if (title.isBlank()) return false
+        if (containsAny(combined, animeExcludeKeywords)) return false
+        if (containsAny(combined, bangladeshKeywords)) return false
+        return containsAny(combined, animeContentKeywords)
+    }
+
+    private suspend fun getAnimePage(page: Int): HomePageResponse {
+        if (page > 1) return getCachedHomePageChunk("anime", "Anime", page)
+
+        val cached = cachedResponses("anime", "anime")
+        if (cached.isNotEmpty()) {
+            startCoreBackgroundWarmup()
+            return newHomePageResponse(
+                listOf(HomePageList("Anime", cached.take(FAST_VISIBLE_COUNT), true)),
+                true
+            )
+        }
+
+        val fast = buildAnimePageFull(1, fastMode = true, forceRefresh = true)
+        startCoreBackgroundWarmup()
+        return fast
+    }
+
+    private suspend fun buildAnimePageFull(
+        page: Int,
+        fastMode: Boolean = false,
+        forceRefresh: Boolean = false
+    ): HomePageResponse {
+        if (page > 1) return newHomePageResponse(emptyList(), false)
+
+        if (!fastMode && !forceRefresh) {
+            getCachedHomePage(animeHomeCache, "anime")?.let { return it }
+        }
+
+        val resultLimit = if (fastMode) FAST_VISIBLE_COUNT else HOME_CACHE_LIMIT
+        val seenUrls = mutableSetOf<String>()
+        val results = mutableListOf<SearchResponse>()
+
+        for (items in fetchSearchItemsInBatches(
+            animeQueries,
+            5,
+            fastMode,
+            continuationSection = "anime"
+        )) {
+            if (results.size >= resultLimit) break
+
+            for (item in items) {
+                if (results.size >= resultLimit) break
+
+                val title = item.name?.trim().orEmpty()
+                val url = item.url?.trim().orEmpty()
+                if (title.isBlank() || url.isBlank() || !seenUrls.add(url)) continue
+
+                when (item) {
+                    is StreamInfoItem -> {
+                        if (item.streamType != StreamType.VIDEO_STREAM) continue
+                        if (item.isShortFormContent) continue
+                        val uploader = item.uploaderName?.trim().orEmpty()
+                        if (!isAnimeCandidate(title, uploader)) continue
+
+                        results.add(newMovieSearchResponse(title, url, TvType.Movie) {
+                            posterUrl = item.thumbnails.lastOrNull()?.url
+                        })
+                    }
+                    is PlaylistInfoItem -> {
+                        val uploader = item.uploaderName?.trim().orEmpty()
+                        if (!url.contains("playlist?list=", ignoreCase = true)) continue
+                        if (!isAnimeCandidate(title, uploader)) continue
+
+                        results.add(newMovieSearchResponse(title, url, TvType.TvSeries) {
+                            posterUrl = item.thumbnails.lastOrNull()?.url
+                        })
+                    }
+                }
+            }
+        }
+
+        val response = newHomePageResponse(
+            listOf(HomePageList("Anime", results.take(FAST_VISIBLE_COUNT), true)),
+            true
+        )
+
+        putCachedHomePage(animeHomeCache, "anime", response, 30 * 60 * 1000L)
+        putCachedResponses("anime", results, 30 * 60 * 1000L)
+        return response
+    }
+
+    /*
+     * --------------------------------------------------
+     * ANIME NEXT 50
+     * --------------------------------------------------
+     */
+    private suspend fun appendAnimeBatch() {
+        val current = cachedResponses("anime", "anime", MAX_CACHED_ITEMS)
+        val seenUrls = current.mapNotNull { it.url }.toMutableSet()
+        val nextItems = fetchNextSearchItemsBatch("anime", animeQueries, 5)
+        val newResults = mutableListOf<SearchResponse>()
+
+        for (item in nextItems) {
+            val title = item.name?.trim().orEmpty()
+            val url = item.url?.trim().orEmpty()
+            if (title.isBlank() || url.isBlank() || !seenUrls.add(url)) continue
+
+            when (item) {
+                is StreamInfoItem -> {
+                    if (item.streamType != StreamType.VIDEO_STREAM) continue
+                    if (item.isShortFormContent) continue
+                    val uploader = item.uploaderName?.trim().orEmpty()
+                    if (!isAnimeCandidate(title, uploader)) continue
+
+                    newResults.add(newMovieSearchResponse(title, url, TvType.Movie) {
+                        posterUrl = item.thumbnails.lastOrNull()?.url
+                    })
+                }
+                is PlaylistInfoItem -> {
+                    val uploader = item.uploaderName?.trim().orEmpty()
+                    if (!url.contains("playlist?list=", ignoreCase = true)) continue
+                    if (!isAnimeCandidate(title, uploader)) continue
+
+                    newResults.add(newMovieSearchResponse(title, url, TvType.TvSeries) {
+                        posterUrl = item.thumbnails.lastOrNull()?.url
+                    })
+                }
+            }
+
+            if (newResults.size >= BACKGROUND_BATCH_SIZE) break
+        }
+
+        if (newResults.isEmpty()) return
+        putCachedResponses(
+            "anime",
+            (current + newResults).distinctBy { it.url },
+            30 * 60 * 1000L
+        )
+    }
+
+    /*
+     * --------------------------------------------------
      * HOME PAGE
      * --------------------------------------------------
      */
@@ -1185,6 +1369,11 @@ class YouTube : MainAPI() {
 
             "religion" ->
                 return getReligionPage(
+                    page
+                )
+
+            "anime" ->
+                return getAnimePage(
                     page
                 )
         }
@@ -2241,15 +2430,9 @@ class YouTube : MainAPI() {
      * CORE BACKGROUND HOME LOADER
      * --------------------------------------------------
      *
-     * After the first visible home content is returned, the four expandable
-     * sections are refreshed together:
-     *
-     *   1. Movie Trailers
-     *   2. Trending Music Videos
-     *   3. Movies
-     *   4. Hindi Movies
-     *
-     * Each section grows independently in 50-item background batches.
+     * After the first visible home content is returned, search-backed
+     * sections are refreshed in the background. Each expandable section
+     * grows independently in 50-item batches.
      */
     private fun startCoreBackgroundWarmup() {
 
@@ -2268,13 +2451,11 @@ class YouTube : MainAPI() {
                 CORE_BACKGROUND_START_DELAY_MS
             )
 
-            scheduleBackgroundRefresh(
-                "generic_trending_movies_and_shows"
-            ) {
-                refreshGenericKioskHome(
-                    "trending_movies_and_shows",
-                    "Movie Trailers",
-                    "generic_trending_movies_and_shows"
+            scheduleBackgroundRefresh("anime") {
+                buildAnimePageFull(
+                    page = 1,
+                    fastMode = false,
+                    forceRefresh = true
                 )
             }
 
@@ -2308,10 +2489,10 @@ class YouTube : MainAPI() {
         section: String
     ): Boolean {
 
-        return section == "music" ||
+        return section == "anime" ||
+            section == "music" ||
             section == "movies" ||
-            section == "hindi_movies" ||
-            section == "generic_trending_movies_and_shows"
+            section == "hindi_movies"
     }
 
     private fun scheduleNextSectionBatch(
@@ -2346,12 +2527,8 @@ class YouTube : MainAPI() {
                     "hindi_movies" ->
                         appendHindiMoviesBatch()
 
-                    "generic_trending_movies_and_shows" ->
-                        appendGenericKioskBatch(
-                            "trending_movies_and_shows",
-                            "Movie Trailers",
-                            section
-                        )
+                    "anime" ->
+                        appendAnimeBatch()
                 }
 
             } catch (_: Exception) {
