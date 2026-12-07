@@ -1342,7 +1342,7 @@ class YouTube : MainAPI() {
         val officialSeasons = listOf(
             25 to listOf("pokemon ultimate journeys", "pokémon ultimate journeys"),
             24 to listOf("pokemon master journeys", "pokémon master journeys"),
-            23 to listOf("pokemon journeys the series", "pokémon journeys the series"),
+            23 to listOf("pokemon journeys", "pokémon journeys"),
             22 to listOf("sun & moon ultra legends", "sun and moon ultra legends"),
             21 to listOf("sun & moon ultra adventures", "sun and moon ultra adventures"),
             20 to listOf("pokemon the series sun & moon", "pokemon sun and moon"),
@@ -1713,7 +1713,7 @@ class YouTube : MainAPI() {
                             it.languagePriority
                         } ?: return@forEach
 
-                        val displayTitle = animeSeriesDisplayTitle(preferred.title)
+                        val displayTitle = preferred.seriesTitle
                         val rootUrl = encodeAnimeSeriesUrl(
                             AnimeSeriesPayload(
                                 title = displayTitle,
