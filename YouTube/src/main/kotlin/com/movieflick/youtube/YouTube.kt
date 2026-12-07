@@ -1743,7 +1743,7 @@ class YouTube : MainAPI() {
                                     titles = readAniListTitles(
                                         node.path("title"),
                                         node.path("synonyms")
-                                    ),
+                                    ).take(6),
                                     relationType = relationType,
                                     format = relatedFormat,
                                     seasonYear = node.path("seasonYear").asInt(0)
@@ -2406,7 +2406,9 @@ class YouTube : MainAPI() {
                         languagePriority = seasonSources.minOf {
                             it.languagePriority
                         },
-                        latestSeason = seasonSources.size,
+                        latestSeason = (latest.startYear ?: latest.seasonYear ?: 0) * 10000 +
+                            (latest.startMonth ?: 0) * 100 +
+                            (latest.startDay ?: 0),
                         identity = identity
                     )
                 )
@@ -2913,7 +2915,7 @@ class YouTube : MainAPI() {
         const val ANILIST_QUERY_BATCH_SIZE = 12
         const val ANILIST_REQUEST_TIMEOUT_MS = 8000L
         const val ANILIST_MIN_REQUEST_INTERVAL_MS = 2100L
-        const val ANILIST_MIN_TITLE_MATCH_SCORE = 62
+        const val ANILIST_MIN_TITLE_MATCH_SCORE = 80
         const val ANILIST_MAX_SEASON_HOPS = 3
         const val ANILIST_MAX_RELATED_MEDIA_PER_HOP = 8
 
