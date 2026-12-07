@@ -4075,7 +4075,7 @@ class YouTube : MainAPI() {
                                 val next = searchContinuationCache[key]
 
                                 if (next == null) {
-                                    // Recover a first page missed during warmup.
+                                    // Recover an initial page missed during warmup.
                                     extractor.fetchPage()
                                     val initialPage = extractor.initialPage
                                     updateSearchContinuation(section, query, initialPage.nextPage)
@@ -4091,58 +4091,6 @@ class YouTube : MainAPI() {
                 }.awaitAll()
             }
             results.addAll(batchResults.flatten())
-        }
-
-        return results
-    }
-
-    /*
-                                     * If the initial background build did not
-                                     * get a continuation, initialize it and
-                                     * immediately request the second page.
-                                     */
-                                    if (next == null) {
-
-                                        extractor.fetchPage()
-
-                                        next =
-                                            extractor
-                                                .initialPage
-                                                .nextPage
-                                    }
-
-                                    if (next == null) {
-                                        return@runCatching emptyList<InfoItem>()
-                                    }
-
-                                    val page =
-                                        extractor.getPage(
-                                            next
-                                        )
-
-                                    if (page.nextPage != null) {
-                                        searchContinuationCache[
-                                            key
-                                        ] = page.nextPage
-                                    } else {
-                                        searchContinuationCache.remove(key)
-                                    }
-
-                                    page.items.toList()
-
-                                }.getOrElse {
-                                    emptyList()
-                                }
-
-                            } ?: emptyList()
-
-                        }
-                    }.awaitAll()
-                }
-
-            results.addAll(
-                batchResults.flatten()
-            )
         }
 
         return results
@@ -5084,7 +5032,7 @@ class YouTube : MainAPI() {
 
                 val candidate = when {
                     task.show != null && task.language == ReligionLanguage.BENGALI -> {
-                        val show = task.show
+                        val show = task.show ?: continue
                         if (!isValidBengaliDubbedPlaylist(title, uploader, show)) continue
                         ReligionPlaylistCandidate(
                             title, url, item.thumbnails.lastOrNull()?.url, uploader,
@@ -5094,7 +5042,7 @@ class YouTube : MainAPI() {
                     }
 
                     task.show != null && task.language == ReligionLanguage.HINDI -> {
-                        val show = task.show
+                        val show = task.show ?: continue
                         if (!isValidHindiPlaylist(title, uploader, show)) continue
                         ReligionPlaylistCandidate(
                             title, url, item.thumbnails.lastOrNull()?.url, uploader,
@@ -5104,8 +5052,8 @@ class YouTube : MainAPI() {
                     }
 
                     else -> {
-                        if (!isValidGeneralHindiReligionPlaylist(title, uploader)) continue
-                        val seriesKey = detectReligionSeriesKey("$title $uploader") ?: continue
+                        if (!isValidGeneralHindiReligionPlaylist(title, uploader, task.query)) continue
+                        val seriesKey = detectReligionSeriesKey("${task.query} $title $uploader") ?: continue
                         ReligionPlaylistCandidate(
                             title, url, item.thumbnails.lastOrNull()?.url, uploader,
                             ReligionLanguage.HINDI, seriesKey,
@@ -5790,7 +5738,8 @@ class YouTube : MainAPI() {
             if (
                 !isValidGeneralHindiReligionPlaylist(
                     title,
-                    uploader
+                    uploader,
+                    query
                 )
             ) {
                 continue
@@ -5956,11 +5905,12 @@ class YouTube : MainAPI() {
 
     private fun isValidGeneralHindiReligionPlaylist(
         title: String,
-        uploader: String
+        uploader: String,
+        query: String = ""
     ): Boolean {
 
         val combined =
-            "$title $uploader"
+            "$title $uploader $query"
                 .lowercase()
 
         if (
