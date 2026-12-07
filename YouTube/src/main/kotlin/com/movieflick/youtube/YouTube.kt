@@ -2006,6 +2006,9 @@ class YouTube : MainAPI() {
     private suspend fun getAnimePage(
         page: Int
     ): HomePageResponse {
+        if (page <= 1) {
+            skippedDeepSectionPages.remove("anime")
+        }
         if (page > 1) {
             return getCachedHomePageChunk("anime", "Anime", page)
         }
@@ -2986,6 +2989,12 @@ class YouTube : MainAPI() {
     private val exhaustedSearchSections =
         ConcurrentHashMap.newKeySet<String>()
 
+    // Track empty continuation pages only for the two deep-scroll categories.
+    // CloudStream increments page numbers even when a provider has to wait for
+    // an upstream batch; this offset prevents later cards from being skipped.
+    private val skippedDeepSectionPages =
+        ConcurrentHashMap<String, Int>()
+
     // Kiosk continuation state for Movie Trailers.
     private val genericContinuationCache =
         ConcurrentHashMap<String, org.schabi.newpipe.extractor.Page?>()
@@ -3095,7 +3104,14 @@ class YouTube : MainAPI() {
         }
 
         var all = cachedResponses(section, section, Int.MAX_VALUE)
-        val start = (page - 1) * FAST_VISIBLE_COUNT
+        val skippedPages =
+            if (section == "anime" || section == "religion") {
+                skippedDeepSectionPages[section] ?: 0
+            } else {
+                0
+            }
+        val effectivePage = (page - skippedPages).coerceAtLeast(2)
+        val start = (effectivePage - 1) * FAST_VISIBLE_COUNT
         var waitAttempts = 0
         val needsDeepContinuation = section == "anime" || section == "religion"
         val maxWaitAttempts =
@@ -3140,7 +3156,14 @@ class YouTube : MainAPI() {
 
         if (all.isEmpty() || start >= all.size) {
             val canContinue = canLoadMoreSearchResults(section)
-            return newHomePageResponse(emptyList(), canContinue)
+            if (canContinue && (section == "anime" || section == "religion")) {
+                skippedDeepSectionPages.merge(section, 1) { current, increment -> current + increment }
+            }
+            // Preserve the existing stop behavior for Music/Movies/Hindi Movies.
+            return newHomePageResponse(
+                emptyList(),
+                canContinue && (section == "anime" || section == "religion")
+            )
         }
 
         val chunk = all.drop(start).take(FAST_VISIBLE_COUNT)
@@ -5085,6 +5108,9 @@ class YouTube : MainAPI() {
     }
 
     private suspend fun getReligionPage(page: Int): HomePageResponse {
+        if (page <= 1) {
+            skippedDeepSectionPages.remove("religion")
+        }
         if (page > 1) {
             return getCachedHomePageChunk(
                 "religion",
