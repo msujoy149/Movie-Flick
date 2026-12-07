@@ -1575,18 +1575,51 @@ class YouTube : MainAPI() {
         } == true
     }
 
+    private fun animeMetadataLookupTitle(value: String): String {
+        return value
+            .replace(
+                Regex("""(?i)\b(?:hindi|english|japanese|tamil|telugu|korean|bengali|bangla|dubbed|dub|subbed|sub)\b"""),
+                " "
+            )
+            .replace(
+                Regex("""(?i)\b(?:episode|episodes|ep)\s*\.?\s*\d+(?:\s*[-~–]\s*\d+)?\b"""),
+                " "
+            )
+            .replace(
+                Regex("""(?i)\b(?:full|complete|all)\s+(?:anime|episodes?|season|movie|film)\b"""),
+                " "
+            )
+            .replace(
+                Regex("""(?i)\b(?:official|playlist|full|anime|cartoon|episodes?|movie|film)\b"""),
+                " "
+            )
+            .replace(Regex("""[|•:(){}\[\]]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun normalizeAnimeMetadataLookupKey(value: String): String {
+        return animeMetadataLookupTitle(value)
+            .lowercase()
+            .replace("é", "e")
+            .replace("ó", "o")
+            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
     private fun metadataMatchScore(
         candidateTitle: String,
         metadataTitles: List<String>
     ): Int {
-        val candidate = normalizeAnimeSeriesKey(candidateTitle)
+        val candidate = normalizeAnimeMetadataLookupKey(candidateTitle)
         if (candidate.isBlank()) return 0
 
         val candidateTokens = candidate.split(" ").filter { it.isNotBlank() }.toSet()
         var best = 0
 
         for (title in metadataTitles) {
-            val normalized = normalizeAnimeSeriesKey(title)
+            val normalized = normalizeAnimeMetadataLookupKey(title)
             if (normalized.isBlank()) continue
 
             val score = when {
@@ -1780,7 +1813,7 @@ class YouTube : MainAPI() {
                 }
 
                 bestMetadata?.let { metadata ->
-                    resolved[normalizeAnimeSeriesKey(searchTitle)] = metadata
+                    resolved[normalizeAnimeMetadataLookupKey(searchTitle)] = metadata
                 }
             }
 
@@ -1816,12 +1849,12 @@ class YouTube : MainAPI() {
         candidates: List<AnimePlaylistCandidate>
     ): List<AnimePlaylistCandidate> {
         val uniqueTitles = candidates
-            .map { it.seriesTitle.trim() }
+            .map { animeMetadataLookupTitle(it.title) }
             .filter { it.isNotBlank() }
-            .distinctBy { normalizeAnimeSeriesKey(it) }
+            .distinctBy { normalizeAnimeMetadataLookupKey(it) }
 
         val missingTitles = uniqueTitles.filter {
-            normalizeAnimeSeriesKey(it) !in animeMetadataCache
+            normalizeAnimeMetadataLookupKey(it) !in animeMetadataCache
         }
 
         for (batch in missingTitles.chunked(ANILIST_QUERY_BATCH_SIZE)) {
@@ -1833,7 +1866,7 @@ class YouTube : MainAPI() {
 
         return candidates.map { candidate ->
             val metadata = animeMetadataCache[
-                normalizeAnimeSeriesKey(candidate.seriesTitle)
+                normalizeAnimeMetadataLookupKey(candidate.title)
             ] ?: return@map candidate
 
             candidate.copy(
