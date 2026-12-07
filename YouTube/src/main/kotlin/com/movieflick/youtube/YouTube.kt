@@ -7374,7 +7374,7 @@ class YouTube : MainAPI() {
                     headers =
                         mapOf(
                             "User-Agent" to
-                                WEB_WEB_USER_AGENT,
+                                WEB_USER_AGENT,
                             "Accept-Language" to
                                 "en-US,en;q=0.9"
                         )
@@ -7412,18 +7412,18 @@ class YouTube : MainAPI() {
                 InnerTubeClient(
                     name = "WEB_EMBEDDED_PLAYER",
                     version = webVersion,
-                    userAgent = WEB_WEB_USER_AGENT,
+                    userAgent = WEB_USER_AGENT,
                     isEmbedded = true
                 ),
                 InnerTubeClient(
                     name = "TVHTML5",
                     version = "7.20250129.15.00",
-                    userAgent = TVHTML5_WEB_USER_AGENT
+                    userAgent = TVHTML5_USER_AGENT
                 ),
                 InnerTubeClient(
                     name = "WEB",
                     version = webVersion,
-                    userAgent = WEB_WEB_USER_AGENT
+                    userAgent = WEB_USER_AGENT
                 ),
                 InnerTubeClient(
                     name = "ANDROID",
@@ -7923,7 +7923,7 @@ class YouTube : MainAPI() {
                     headers =
                         mapOf(
                             "User-Agent" to
-                                WEB_WEB_USER_AGENT
+                                WEB_USER_AGENT
                         )
 
                     quality =
