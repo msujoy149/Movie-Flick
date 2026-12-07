@@ -1891,6 +1891,91 @@ class YouTube : MainAPI() {
         return response
     }
 
+
+    private fun animePlaylistSeasonIdentity(
+        candidate: AnimePlaylistCandidate
+    ): String {
+        candidate.mediaId?.let { return "media:$it" }
+        candidate.seasonNumber?.let {
+            return "series:${candidate.seriesKey}:season:$it"
+        }
+        return "playlist:${candidate.url}"
+    }
+
+    private fun animePlaylistCandidatesAreConnected(
+        first: AnimePlaylistCandidate,
+        second: AnimePlaylistCandidate
+    ): Boolean {
+        if (first.url == second.url) return true
+        if (first.seriesKey.isNotBlank() && first.seriesKey == second.seriesKey) return true
+
+        val firstId = first.mediaId
+        val secondId = second.mediaId
+        if (firstId == null || secondId == null) return false
+        if (firstId == secondId) return true
+
+        if (!isAnimeSeasonFormat(first.mediaFormat) ||
+            !isAnimeSeasonFormat(second.mediaFormat)
+        ) return false
+
+        return secondId in first.prequelIds ||
+            secondId in first.sequelIds ||
+            firstId in second.prequelIds ||
+            firstId in second.sequelIds
+    }
+
+    private fun compareAnimePlaylistChronology(
+        first: AnimePlaylistCandidate,
+        second: AnimePlaylistCandidate
+    ): Int {
+        val firstYear = first.startYear ?: first.seasonYear
+        val secondYear = second.startYear ?: second.seasonYear
+
+        if (firstYear != null && secondYear != null && firstYear != secondYear) {
+            return firstYear.compareTo(secondYear)
+        }
+
+        val firstMonth = first.startMonth ?: 0
+        val secondMonth = second.startMonth ?: 0
+        if (firstMonth != secondMonth && (firstMonth != 0 || secondMonth != 0)) {
+            return firstMonth.compareTo(secondMonth)
+        }
+
+        val firstDay = first.startDay ?: 0
+        val secondDay = second.startDay ?: 0
+        if (firstDay != secondDay && (firstDay != 0 || secondDay != 0)) {
+            return firstDay.compareTo(secondDay)
+        }
+
+        val firstSequel = second.mediaId != null && second.mediaId in first.sequelIds
+        val secondSequel = first.mediaId != null && first.mediaId in second.sequelIds
+        if (firstSequel && !secondSequel) return -1
+        if (secondSequel && !firstSequel) return 1
+
+        val firstPrequel = second.mediaId != null && second.mediaId in first.prequelIds
+        val secondPrequel = first.mediaId != null && first.mediaId in second.prequelIds
+        if (firstPrequel && !secondPrequel) return 1
+        if (secondPrequel && !firstPrequel) return -1
+
+        if (
+            first.seasonNumber != null &&
+            second.seasonNumber != null &&
+            first.seasonNumber != second.seasonNumber
+        ) {
+            return first.seasonNumber.compareTo(second.seasonNumber)
+        }
+
+        return first.title.compareTo(second.title, ignoreCase = true)
+    }
+
+    private fun animePlaylistQualityComparator():
+        Comparator<AnimePlaylistCandidate> {
+        return compareBy<AnimePlaylistCandidate> { it.languagePriority }
+            .thenByDescending { it.uploaderVerified }
+            .thenByDescending { it.streamCount }
+            .thenByDescending { it.title.length }
+    }
+
     private fun buildAnimeHomeResults(
         rawMovies: List<AnimeMovieCandidate>,
         rawPlaylists: List<AnimePlaylistCandidate>
@@ -1910,89 +1995,176 @@ class YouTube : MainAPI() {
                     .thenBy { it.title.lowercase() }
             )
 
-        val seriesCards = mutableListOf<AnimeSeriesCard>()
+        val playlists = rawPlaylists.distinctBy { it.url }
+        val parent = IntArray(playlists.size) { it }
 
-        rawPlaylists
-            .distinctBy { it.url }
-            .groupBy { it.seriesKey }
-            .forEach { (identity, candidates) ->
-                val seasonGroups = candidates
-                    .filter { it.seasonNumber != null }
-                    .groupBy { it.seasonNumber!! }
+        fun findRoot(value: Int): Int {
+            var current = value
+            while (parent[current] != current) {
+                parent[current] = parent[parent[current]]
+                current = parent[current]
+            }
+            return current
+        }
 
-                if (seasonGroups.size >= 2) {
-                    val selectedSeasons = seasonGroups
-                        .mapNotNull { (seasonNumber, sameSeason) ->
-                            val selected = sameSeason.minWithOrNull(
-                                compareBy<AnimePlaylistCandidate> { it.languagePriority }
-                                    .thenByDescending { it.title.length }
-                            ) ?: return@mapNotNull null
+        fun union(first: Int, second: Int) {
+            val firstRoot = findRoot(first)
+            val secondRoot = findRoot(second)
+            if (firstRoot != secondRoot) {
+                parent[secondRoot] = firstRoot
+            }
+        }
 
-                            AnimeSeasonSource(
-                                season = seasonNumber,
-                                title = selected.title,
-                                url = selected.url,
-                                poster = selected.poster,
-                                languagePriority = selected.languagePriority
-                            )
-                        }
-                        .sortedByDescending { it.season }
-
-                    if (selectedSeasons.size >= 2) {
-                        val preferred = selectedSeasons.minByOrNull {
-                            it.languagePriority
-                        } ?: return@forEach
-
-                        val displayTitle = candidates.firstOrNull()?.seriesTitle
-                            ?: animeSeriesDisplayTitle(preferred.title)
-                        val rootUrl = encodeAnimeSeriesUrl(
-                            AnimeSeriesPayload(
-                                title = displayTitle,
-                                seasons = selectedSeasons
-                            )
-                        )
-
-                        seriesCards.add(
-                            AnimeSeriesCard(
-                                response = newTvSeriesSearchResponse(
-                                    displayTitle,
-                                    rootUrl,
-                                    TvType.TvSeries
-                                ) {
-                                    posterUrl = preferred.poster
-                                },
-                                languagePriority = selectedSeasons.minOf {
-                                    it.languagePriority
-                                },
-                                latestSeason = selectedSeasons.maxOf {
-                                    it.season
-                                },
-                                identity = identity
-                            )
-                        )
-                    }
-                } else {
-                    val selected = candidates.minWithOrNull(
-                        compareBy<AnimePlaylistCandidate> { it.languagePriority }
-                            .thenByDescending { it.title.length }
-                    ) ?: return@forEach
-
-                    seriesCards.add(
-                        AnimeSeriesCard(
-                            response = newTvSeriesSearchResponse(
-                                selected.title,
-                                selected.url,
-                                TvType.TvSeries
-                            ) {
-                                posterUrl = selected.poster
-                            },
-                            languagePriority = selected.languagePriority,
-                            latestSeason = selected.seasonNumber ?: 0,
-                            identity = identity
-                        )
+        // Group only same-title variants or media linked as prequel/sequel.
+        // Sharing a channel name alone is never sufficient to merge two shows.
+        for (firstIndex in playlists.indices) {
+            for (secondIndex in firstIndex + 1 until playlists.size) {
+                if (
+                    animePlaylistCandidatesAreConnected(
+                        playlists[firstIndex],
+                        playlists[secondIndex]
                     )
+                ) {
+                    union(firstIndex, secondIndex)
                 }
             }
+        }
+
+        val components = playlists.indices
+            .groupBy { findRoot(it) }
+            .values
+            .map { indexes -> indexes.map { playlists[it] } }
+
+        val seriesCards = mutableListOf<AnimeSeriesCard>()
+
+        for (component in components) {
+            val seasonBuckets = component.groupBy {
+                animePlaylistSeasonIdentity(it)
+            }
+
+            val selectedSeasonCandidates = seasonBuckets.values.mapNotNull { sameSeason ->
+                sameSeason.minWithOrNull(animePlaylistQualityComparator())
+            }
+
+            val hasExplicitSeasonSequence = component
+                .mapNotNull { it.seasonNumber }
+                .distinct()
+                .size >= 2
+
+            val hasAniListSequence = component.any { candidate ->
+                candidate.mediaId != null && (
+                    candidate.prequelIds.any { relatedId ->
+                        component.any { it.mediaId == relatedId }
+                    } ||
+                    candidate.sequelIds.any { relatedId ->
+                        component.any { it.mediaId == relatedId }
+                    }
+                )
+            }
+
+            val isMultiSeason = selectedSeasonCandidates.size >= 2 &&
+                (hasExplicitSeasonSequence || hasAniListSequence)
+
+            if (isMultiSeason) {
+                val chronologicalSeasons = selectedSeasonCandidates
+                    .sortedWith(::compareAnimePlaylistChronology)
+
+                if (chronologicalSeasons.size < 2) continue
+
+                // The selector numbering is chronological: oldest is Season 1.
+                // The newest source playlist is kept as the Home card representative.
+                val seasonSources = chronologicalSeasons.mapIndexed { index, candidate ->
+                    AnimeSeasonSource(
+                        season = index + 1,
+                        title = candidate.title,
+                        url = candidate.url,
+                        poster = candidate.poster,
+                        languagePriority = candidate.languagePriority,
+                        mediaId = candidate.mediaId,
+                        mediaFormat = candidate.mediaFormat,
+                        seasonYear = candidate.seasonYear,
+                        startYear = candidate.startYear,
+                        startMonth = candidate.startMonth,
+                        startDay = candidate.startDay,
+                        prequelIds = candidate.prequelIds,
+                        sequelIds = candidate.sequelIds
+                    )
+                }
+
+                val latest = chronologicalSeasons.last()
+                val earliest = chronologicalSeasons.first()
+                val canonicalTitle = earliest.canonicalTitle
+                    ?.takeIf { it.isNotBlank() }
+                    ?: latest.canonicalTitle
+                        ?.takeIf { it.isNotBlank() }
+                    ?: earliest.seriesTitle
+                        .takeIf { it.isNotBlank() }
+                    ?: latest.seriesTitle
+
+                val mediaIdentity = chronologicalSeasons
+                    .mapNotNull { it.mediaId }
+                    .distinct()
+                    .sorted()
+                    .joinToString("-")
+                    .takeIf { it.isNotBlank() }
+
+                val identity = mediaIdentity
+                    ?.let { "anilist:$it" }
+                    ?: "series:${earliest.seriesKey}"
+
+                val rootUrl = encodeAnimeSeriesUrl(
+                    AnimeSeriesPayload(
+                        title = canonicalTitle,
+                        seasons = seasonSources
+                    )
+                )
+
+                seriesCards.add(
+                    AnimeSeriesCard(
+                        response = newTvSeriesSearchResponse(
+                            latest.title,
+                            rootUrl,
+                            TvType.TvSeries
+                        ) {
+                            posterUrl = latest.poster
+                        },
+                        languagePriority = seasonSources.minOf {
+                            it.languagePriority
+                        },
+                        latestSeason = seasonSources.size,
+                        identity = identity
+                    )
+                )
+            } else {
+                // A single season remains a regular CloudStream playlist.
+                // Duplicate language/channel copies collapse to the best upload.
+                val selected = component.minWithOrNull(
+                    animePlaylistQualityComparator()
+                ) ?: continue
+
+                val latestSortKey = (selected.startYear ?: selected.seasonYear ?: 0) * 10000 +
+                    (selected.startMonth ?: 0) * 100 +
+                    (selected.startDay ?: 0)
+
+                val identity = selected.mediaId?.let { "anilist:$it" }
+                    ?: "series:${selected.seriesKey}"
+
+                seriesCards.add(
+                    AnimeSeriesCard(
+                        response = newTvSeriesSearchResponse(
+                            selected.title,
+                            selected.url,
+                            TvType.TvSeries
+                        ) {
+                            posterUrl = selected.poster
+                        },
+                        languagePriority = selected.languagePriority,
+                        latestSeason = latestSortKey,
+                        identity = identity
+                    )
+                )
+            }
+        }
 
         val uniqueSeries = seriesCards
             .groupBy { it.identity }
@@ -2008,9 +2180,7 @@ class YouTube : MainAPI() {
 
         // Language tiers: Hindi, English, other. Within each tier: Movie, Series, repeat.
         for (priority in 0..2) {
-            val languageMovies = movies.filter {
-                it.languagePriority == priority
-            }
+            val languageMovies = movies.filter { it.languagePriority == priority }
             val languageSeries = uniqueSeries
                 .filter { it.languagePriority == priority }
                 .sortedWith(
