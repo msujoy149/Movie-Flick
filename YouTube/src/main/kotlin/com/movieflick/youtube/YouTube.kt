@@ -1897,7 +1897,7 @@ class YouTube : MainAPI() {
             .distinctBy { normalizeAnimeMetadataLookupKey(it) }
 
         val missingTitles = uniqueTitles.filter {
-            normalizeAnimeMetadataLookupKey(it) !in animeMetadataCache
+            !animeMetadataCache.containsKey(normalizeAnimeMetadataLookupKey(it))
         }
 
         for (batch in missingTitles.chunked(ANILIST_QUERY_BATCH_SIZE)) {
