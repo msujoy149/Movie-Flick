@@ -1279,7 +1279,8 @@ class YouTube : MainAPI() {
         val startMonth: Int? = null,
         val startDay: Int? = null,
         val prequelIds: Set<Int> = emptySet(),
-        val sequelIds: Set<Int> = emptySet()
+        val sequelIds: Set<Int> = emptySet(),
+        val relatedMedia: List<AnimeRelatedMedia> = emptyList()
     )
 
     private data class AniListAnimeMetadata(
@@ -1426,13 +1427,71 @@ class YouTube : MainAPI() {
                     season.startMonth?.toString().orEmpty(),
                     season.startDay?.toString().orEmpty(),
                     season.prequelIds.sorted().joinToString(","),
-                    season.sequelIds.sorted().joinToString(",")
+                    season.sequelIds.sorted().joinToString(","),
+                    encodeAnimeRelatedMedia(season.relatedMedia)
                 ).joinToString("\t")
             )
         }
 
         return ANIME_SERIES_URL_PREFIX +
             URLEncoder.encode(lines.joinToString("\n"), "UTF-8")
+    }
+
+    private fun encodeAnimeRelatedMedia(
+        related: List<AnimeRelatedMedia>
+    ): String {
+        if (related.isEmpty()) return ""
+
+        val encodedRows = related.map { item ->
+            listOf(
+                item.mediaId.toString(),
+                item.sourceMediaId.toString(),
+                item.relationType,
+                URLEncoder.encode(item.format.orEmpty(), "UTF-8"),
+                item.seasonYear?.toString().orEmpty(),
+                item.startYear?.toString().orEmpty(),
+                item.startMonth?.toString().orEmpty(),
+                item.startDay?.toString().orEmpty(),
+                item.titles.map { URLEncoder.encode(it, "UTF-8") }
+                    .joinToString(",")
+            ).joinToString("|")
+        }
+
+        return URLEncoder.encode(encodedRows.joinToString(";"), "UTF-8")
+    }
+
+    private fun decodeAnimeRelatedMedia(
+        encoded: String?
+    ): List<AnimeRelatedMedia> {
+        if (encoded.isNullOrBlank()) return emptyList()
+
+        return runCatching {
+            val raw = URLDecoder.decode(encoded, "UTF-8")
+            raw.split(";").mapNotNull { row ->
+                val fields = row.split("|")
+                if (fields.size < 9) return@mapNotNull null
+
+                val mediaId = fields[0].toIntOrNull() ?: return@mapNotNull null
+                val sourceMediaId = fields[1].toIntOrNull() ?: return@mapNotNull null
+                val titles = fields[8]
+                    .split(",")
+                    .filter { it.isNotBlank() }
+                    .map { URLDecoder.decode(it, "UTF-8") }
+
+                AnimeRelatedMedia(
+                    mediaId = mediaId,
+                    sourceMediaId = sourceMediaId,
+                    titles = titles,
+                    relationType = fields[2],
+                    format = URLDecoder.decode(fields[3], "UTF-8")
+                        .takeIf { it.isNotBlank() },
+                    seasonYear = fields[4].toIntOrNull(),
+                    startYear = fields[5].toIntOrNull(),
+                    startMonth = fields[6].toIntOrNull(),
+                    startDay = fields[7].toIntOrNull()
+                )
+            }
+        }.getOrElse { emptyList() }
     }
 
     private fun decodeAnimeSeriesUrl(
@@ -1499,7 +1558,8 @@ class YouTube : MainAPI() {
                     startMonth = parseOptionalInt(fields, 9),
                     startDay = parseOptionalInt(fields, 10),
                     prequelIds = parseIds(fields, 11),
-                    sequelIds = parseIds(fields, 12)
+                    sequelIds = parseIds(fields, 12),
+                    relatedMedia = decodeAnimeRelatedMedia(fields.getOrNull(13))
                 )
             }.distinctBy { it.season }.sortedBy { it.season }
 
@@ -2301,7 +2361,8 @@ class YouTube : MainAPI() {
                         startMonth = candidate.startMonth,
                         startDay = candidate.startDay,
                         prequelIds = candidate.prequelIds,
-                        sequelIds = candidate.sequelIds
+                        sequelIds = candidate.sequelIds,
+                        relatedMedia = candidate.relatedMedia
                     )
                 }
 
@@ -2451,6 +2512,7 @@ class YouTube : MainAPI() {
                             mediaId = season.mediaId,
                             prequelIds = season.prequelIds,
                             sequelIds = season.sequelIds,
+                            relatedMedia = season.relatedMedia,
                             mediaFormat = season.mediaFormat,
                             seasonYear = season.seasonYear,
                             startYear = season.startYear,
