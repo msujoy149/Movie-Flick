@@ -2922,7 +2922,8 @@ class YouTube : MainAPI() {
         const val BACKGROUND_REFRESH_COOLDOWN_MS = 15_000L
         const val GENERIC_BACKGROUND_PAGES = 6
         const val CORE_BACKGROUND_START_DELAY_MS = 500L
-        const val CACHE_GROWTH_WAIT_MS = 8_000L
+        const val CACHE_GROWTH_WAIT_MS = 1_800L
+        const val ANIME_RELIGION_CACHE_GROWTH_WAIT_MS = 8_000L
         const val MAX_CACHE_GROWTH_WAIT_ATTEMPTS = 4
         const val RELIGION_BACKGROUND_QUERY_BATCH_SIZE = 12
         const val ANIME_SERIES_URL_PREFIX = "movieflickanime://series/"
@@ -3100,6 +3101,12 @@ class YouTube : MainAPI() {
         var all = cachedResponses(section, section, Int.MAX_VALUE)
         val start = (page - 1) * FAST_VISIBLE_COUNT
         var waitAttempts = 0
+        val needsDeepContinuation = section == "anime" || section == "religion"
+        val maxWaitAttempts =
+            if (needsDeepContinuation) MAX_CACHE_GROWTH_WAIT_ATTEMPTS else 1
+        val growthWaitMs =
+            if (needsDeepContinuation) ANIME_RELIGION_CACHE_GROWTH_WAIT_MS
+            else CACHE_GROWTH_WAIT_MS
 
         if (
             canLoadMoreSearchResults(section) &&
@@ -3108,18 +3115,19 @@ class YouTube : MainAPI() {
             scheduleNextSectionBatch(section)
         }
 
-        // Wait for continuation work instead of treating a slow batch as
-        // the final page. Empty/filtered batches advance to the next source page.
+        // Wait for Anime/Religion continuation work rather than treating a slow
+        // background batch as the final page. Other categories retain the
+        // previous short wait and single-batch behavior.
         while (
             start >= all.size &&
             canLoadMoreSearchResults(section) &&
-            waitAttempts < MAX_CACHE_GROWTH_WAIT_ATTEMPTS
+            waitAttempts < maxWaitAttempts
         ) {
             if (!sectionBatchRunning.containsKey(section)) {
                 scheduleNextSectionBatch(section)
             }
 
-            val deadline = System.currentTimeMillis() + CACHE_GROWTH_WAIT_MS
+            val deadline = System.currentTimeMillis() + growthWaitMs
             while (
                 System.currentTimeMillis() < deadline &&
                 start >= all.size &&
