@@ -357,10 +357,15 @@ class YouTube : MainAPI() {
         AnimeSearchQuery("English dubbed cartoon full episodes playlist", 1, false),
         AnimeSearchQuery("English dubbed anime season full episodes official playlist", 1, false),
         AnimeSearchQuery("English dubbed anime series complete season playlist", 1, false),
-        AnimeSearchQuery("anime movie full movie Japanese", 2, true),
-        AnimeSearchQuery("anime full episodes playlist Japanese", 2, false),
-        AnimeSearchQuery("animated cartoon movie full movie", 2, true),
-        AnimeSearchQuery("cartoon full episodes playlist", 2, false)
+        AnimeSearchQuery("Bangla dubbed anime movie full movie", 2, true),
+        AnimeSearchQuery("Bangla dubbed anime full season episodes playlist", 2, false),
+        AnimeSearchQuery("Bangla dubbed cartoon movie full movie", 2, true),
+        AnimeSearchQuery("Bangla dubbed cartoon full episodes playlist", 2, false),
+        AnimeSearchQuery("Bengali dubbed anime complete season playlist", 2, false),
+        AnimeSearchQuery("anime movie full movie Japanese", 3, true),
+        AnimeSearchQuery("anime full episodes playlist Japanese", 3, false),
+        AnimeSearchQuery("animated cartoon movie full movie", 3, true),
+        AnimeSearchQuery("cartoon full episodes playlist", 3, false)
     )
 
     private val animeExcludeKeywords = listOf(
@@ -379,9 +384,14 @@ class YouTube : MainAPI() {
         "english", "eng dub", "english dubbed", "dubbed in english"
     )
 
+    private val animeBanglaLanguageKeywords = listOf(
+        "bangla", "bengali", "বাংলা", "bangla dub", "bengali dub",
+        "bangla dubbed", "bengali dubbed", "বাংলা ডাব", "বাংলা ডাবিং"
+    )
+
     private val animeOtherLanguageKeywords = listOf(
         "japanese", "subbed", "subtitles", "tamil", "telugu", "korean",
-        "bangla", "bengali", "spanish", "french", "arabic", "portuguese"
+        "spanish", "french", "arabic", "portuguese"
     )
 
     private val bangladeshKeywords = listOf(
@@ -1325,8 +1335,9 @@ class YouTube : MainAPI() {
         return when {
             containsAny(combined, animeHindiLanguageKeywords) -> 0
             containsAny(combined, animeEnglishLanguageKeywords) -> 1
-            containsAny(combined, animeOtherLanguageKeywords) -> 2
-            else -> fallback
+            containsAny(combined, animeBanglaLanguageKeywords) -> 2
+            containsAny(combined, animeOtherLanguageKeywords) -> 3
+            else -> fallback.coerceIn(0, 3)
         }
     }
 
@@ -1474,7 +1485,7 @@ class YouTube : MainAPI() {
                 val playlistUrl = URLDecoder.decode(fields[2], "UTF-8")
                 val poster = URLDecoder.decode(fields[3], "UTF-8")
                     .takeIf { it.isNotBlank() }
-                val language = (fields[4].toIntOrNull() ?: 2).coerceIn(0, 2)
+                val language = (fields[4].toIntOrNull() ?: 3).coerceIn(0, 3)
 
                 if (!playlistUrl.contains("playlist?list=", ignoreCase = true)) {
                     return@mapNotNull null
@@ -1885,8 +1896,15 @@ class YouTube : MainAPI() {
                 )
                 queryJobs.add(
                     target to AnimeSearchQuery(
-                        "\"$searchTitle\" anime full episodes playlist",
+                        "Bangla dubbed \"$searchTitle\" full episodes playlist",
                         2,
+                        false
+                    )
+                )
+                queryJobs.add(
+                    target to AnimeSearchQuery(
+                        "\"$searchTitle\" anime full episodes playlist",
+                        3,
                         false
                     )
                 )
@@ -2448,8 +2466,8 @@ class YouTube : MainAPI() {
 
         val ordered = mutableListOf<SearchResponse>()
 
-        // Language tiers: Hindi, English, other. Within each tier: Movie, Series, repeat.
-        for (priority in 0..2) {
+        // Language tiers: Hindi, English, Bangla, other. Within each tier: Movie, Series, repeat.
+        for (priority in 0..3) {
             val languageMovies = movies.filter { it.languagePriority == priority }
             val languageSeries = uniqueSeries
                 .filter { it.languagePriority == priority }
@@ -2520,7 +2538,7 @@ class YouTube : MainAPI() {
                             url = item.url,
                             poster = item.posterUrl,
                             uploader = "",
-                            languagePriority = animeLanguagePriority(title, "", 2),
+                            languagePriority = animeLanguagePriority(title, "", 3),
                             seasonNumber = extractAnimeSeasonNumber(title),
                             seriesTitle = seriesTitle,
                             seriesKey = seriesKey
@@ -2535,7 +2553,7 @@ class YouTube : MainAPI() {
                             title = title,
                             url = item.url,
                             poster = item.posterUrl,
-                            languagePriority = animeLanguagePriority(title, "", 2)
+                            languagePriority = animeLanguagePriority(title, "", 3)
                         )
                     )
                 }
