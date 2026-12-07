@@ -369,18 +369,6 @@ class YouTube : MainAPI() {
         "fight scene", "best moments", "power levels"
     )
 
-    private val animeContentKeywords = listOf(
-        "anime", "cartoon", "animation", "animated", "episode", "episodes",
-        "full ep", "ep 1", "ep. 1", "movie", "film", "naruto", "one piece",
-        "dragon ball", "doraemon", "shinchan", "pokemon", "pokémon", "boruto",
-        "detective conan", "case closed", "jujutsu kaisen", "demon slayer",
-        "attack on titan", "my hero academia", "death note", "bleach",
-        "black clover", "spy x family", "solo leveling", "fairy tail",
-        "sailor moon", "captain tsubasa", "beyblade", "digimon", "ben 10",
-        "tom and jerry", "scooby doo", "masha and the bear", "peppa pig",
-        "the fable"
-    )
-
     private val animeHindiLanguageKeywords = listOf(
         "hindi", "हिंदी", "हिन्दी", "hin dub", "hindi dubbed", "dubbed in hindi"
     )
@@ -1342,7 +1330,9 @@ class YouTube : MainAPI() {
         if (containsAny(combined, animeExcludeKeywords)) return false
         if (containsAny(combined, bangladeshKeywords)) return false
 
-        return containsAny(combined, animeContentKeywords)
+        // Results come from Anime/Cartoon-specific search queries. Do not require
+        // a franchise name whitelist: official uploads often use arc-specific titles.
+        return true
     }
 
     private fun extractAnimeSeasonNumber(value: String): Int? {
@@ -1503,7 +1493,9 @@ class YouTube : MainAPI() {
     }
 
     private fun isAnimeSeasonFormat(format: String?): Boolean {
-        return format?.uppercase() in setOf("TV", "TV_SHORT", "ONA", "OVA")
+        return format?.uppercase()?.let {
+            it in setOf("TV", "TV_SHORT", "ONA", "OVA")
+        } == true
     }
 
     private fun metadataMatchScore(
@@ -1937,13 +1929,13 @@ class YouTube : MainAPI() {
 
         val firstMonth = first.startMonth ?: 0
         val secondMonth = second.startMonth ?: 0
-        if (firstMonth != secondMonth && (firstMonth != 0 || secondMonth != 0)) {
+        if (firstMonth != 0 && secondMonth != 0 && firstMonth != secondMonth) {
             return firstMonth.compareTo(secondMonth)
         }
 
         val firstDay = first.startDay ?: 0
         val secondDay = second.startDay ?: 0
-        if (firstDay != secondDay && (firstDay != 0 || secondDay != 0)) {
+        if (firstDay != 0 && secondDay != 0 && firstDay != secondDay) {
             return firstDay.compareTo(secondDay)
         }
 
@@ -2067,7 +2059,7 @@ class YouTube : MainAPI() {
 
             if (isMultiSeason) {
                 val chronologicalSeasons = selectedSeasonCandidates
-                    .sortedWith(::compareAnimePlaylistChronology)
+                    .sortedWith(Comparator(::compareAnimePlaylistChronology))
 
                 if (chronologicalSeasons.size < 2) continue
 
