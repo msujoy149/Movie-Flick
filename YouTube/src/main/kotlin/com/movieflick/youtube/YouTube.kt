@@ -25,7 +25,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.net.URLDecoder
 import java.net.URLEncoder
 import com.fasterxml.jackson.databind.JsonNode
@@ -2987,9 +2986,6 @@ class YouTube : MainAPI() {
     private val exhaustedSearchSections =
         ConcurrentHashMap.newKeySet<String>()
 
-    private val religionContinuationOffset =
-        AtomicInteger(0)
-
     // Kiosk continuation state for Movie Trailers.
     private val genericContinuationCache =
         ConcurrentHashMap<String, org.schabi.newpipe.extractor.Page?>()
@@ -4999,13 +4995,9 @@ class YouTube : MainAPI() {
             return
         }
 
-        val start = Math.floorMod(
-            religionContinuationOffset.getAndAdd(RELIGION_BACKGROUND_QUERY_BATCH_SIZE),
-            tasks.size
-        )
-
-        val selected = (0 until tasks.size)
-            .map { offset -> tasks[(start + offset) % tasks.size] }
+        // Process the first outstanding search cursors. Exhausted queries are
+        // removed from this queue, so no cursor is starved by a wrapping offset.
+        val selected = tasks
             .filterNot { task -> "religion|${task.query}" in exhaustedSearchQueries }
             .take(RELIGION_BACKGROUND_QUERY_BATCH_SIZE)
 
