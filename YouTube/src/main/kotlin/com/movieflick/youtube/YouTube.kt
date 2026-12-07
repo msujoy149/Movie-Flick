@@ -1713,7 +1713,8 @@ class YouTube : MainAPI() {
                             it.languagePriority
                         } ?: return@forEach
 
-                        val displayTitle = preferred.seriesTitle
+                        val displayTitle = candidates.firstOrNull()?.seriesTitle
+                            ?: animeSeriesDisplayTitle(preferred.title)
                         val rootUrl = encodeAnimeSeriesUrl(
                             AnimeSeriesPayload(
                                 title = displayTitle,
