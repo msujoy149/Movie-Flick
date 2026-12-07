@@ -2062,9 +2062,19 @@ class YouTube : MainAPI() {
             animeSourceMovies[it.url] = it
         }
 
-        val enrichedPlaylists = enrichAnimePlaylistMetadata(
-            playlists.distinctBy { it.url }
-        )
+        val seedPlaylists = playlists.distinctBy { it.url }
+        val enrichedSeedPlaylists = if (fastMode) {
+            seedPlaylists
+        } else {
+            enrichAnimePlaylistMetadata(seedPlaylists)
+        }
+        val relatedPlaylists = if (fastMode) {
+            emptyList()
+        } else {
+            discoverRelatedAnimePlaylists(enrichedSeedPlaylists)
+        }
+        val enrichedPlaylists = (enrichedSeedPlaylists + relatedPlaylists)
+            .distinctBy { it.url }
 
         animeSourcePlaylists.clear()
         enrichedPlaylists.forEach {
@@ -2596,7 +2606,10 @@ class YouTube : MainAPI() {
             .distinctBy { it.url }
         val playlistsToEnrich = (cachedPlaylists + animeSourcePlaylists.values + newPlaylists)
             .distinctBy { it.url }
-        val allPlaylists = enrichAnimePlaylistMetadata(playlistsToEnrich)
+        val enrichedSeedPlaylists = enrichAnimePlaylistMetadata(playlistsToEnrich)
+        val relatedPlaylists = discoverRelatedAnimePlaylists(enrichedSeedPlaylists)
+        val allPlaylists = (enrichedSeedPlaylists + relatedPlaylists)
+            .distinctBy { it.url }
 
         animeSourceMovies.clear()
         allMovies.forEach { animeSourceMovies[it.url] = it }
@@ -2836,6 +2849,8 @@ class YouTube : MainAPI() {
         const val ANILIST_REQUEST_TIMEOUT_MS = 8000L
         const val ANILIST_MIN_REQUEST_INTERVAL_MS = 2100L
         const val ANILIST_MIN_TITLE_MATCH_SCORE = 62
+        const val ANILIST_MAX_SEASON_HOPS = 3
+        const val ANILIST_MAX_RELATED_MEDIA_PER_HOP = 8
 
         // Starts the four heavy home sections together only after the first
         // visible home content has had a chance to render.
