@@ -1662,6 +1662,7 @@ class YouTube : MainAPI() {
                     val startDate = media.optJSONObject("startDate")
                     val prequelIds = linkedSetOf<Int>()
                     val sequelIds = linkedSetOf<Int>()
+                    val relatedMedia = mutableListOf<AnimeRelatedMedia>()
                     val edges = media
                         .optJSONObject("relations")
                         ?.optJSONArray("edges")
@@ -1670,9 +1671,13 @@ class YouTube : MainAPI() {
                         for (edgeIndex in 0 until edges.length()) {
                             val edge = edges.optJSONObject(edgeIndex) ?: continue
                             val relationType = edge.optString("relationType")
+                            if (relationType !in setOf("PREQUEL", "SEQUEL")) continue
+
                             val node = edge.optJSONObject("node") ?: continue
                             val relatedId = node.optInt("id", 0)
-                            if (relatedId <= 0 || !isAnimeSeasonFormat(node.optString("format"))) {
+                            val relatedFormat = node.optString("format")
+                                .takeIf { it.isNotBlank() && it != "null" }
+                            if (relatedId <= 0 || !isAnimeSeasonFormat(relatedFormat)) {
                                 continue
                             }
 
@@ -1680,10 +1685,44 @@ class YouTube : MainAPI() {
                                 "PREQUEL" -> prequelIds.add(relatedId)
                                 "SEQUEL" -> sequelIds.add(relatedId)
                             }
+
+                            val relatedTitles = mutableListOf<String>()
+                            val relatedTitleObject = node.optJSONObject("title")
+                            listOf("english", "romaji", "native").forEach { field ->
+                                relatedTitleObject?.optString(field)
+                                    ?.takeIf { !it.isNullOrBlank() && it != "null" }
+                                    ?.let(relatedTitles::add)
+                            }
+
+                            val relatedSynonyms = node.optJSONArray("synonyms")
+                            if (relatedSynonyms != null) {
+                                for (synonymIndex in 0 until relatedSynonyms.length()) {
+                                    relatedSynonyms.optString(synonymIndex)
+                                        ?.takeIf { !it.isNullOrBlank() && it != "null" }
+                                        ?.let(relatedTitles::add)
+                                }
+                            }
+
+                            val relatedStartDate = node.optJSONObject("startDate")
+                            relatedMedia.add(
+                                AnimeRelatedMedia(
+                                    mediaId = relatedId,
+                                    titles = relatedTitles.distinct(),
+                                    relationType = relationType,
+                                    format = relatedFormat,
+                                    seasonYear = node.optInt("seasonYear", 0)
+                                        .takeIf { it in 1900..2100 },
+                                    startYear = relatedStartDate?.optInt("year", 0)
+                                        ?.takeIf { it in 1900..2100 },
+                                    startMonth = relatedStartDate?.optInt("month", 0)
+                                        ?.takeIf { it in 1..12 },
+                                    startDay = relatedStartDate?.optInt("day", 0)
+                                        ?.takeIf { it in 1..31 }
+                                )
+                            )
                         }
                     }
 
-                    val canonicalTitle = metadataTitles.firstOrNull()
                     bestMetadata = AniListAnimeMetadata(
                         mediaId = id,
                         titles = metadataTitles,
@@ -1693,13 +1732,10 @@ class YouTube : MainAPI() {
                         startMonth = startDate?.optInt("month", 0)?.takeIf { it in 1..12 },
                         startDay = startDate?.optInt("day", 0)?.takeIf { it in 1..31 },
                         prequelIds = prequelIds,
-                        sequelIds = sequelIds
+                        sequelIds = sequelIds,
+                        relatedMedia = relatedMedia
                     )
                     bestScore = score
-                    if (!canonicalTitle.isNullOrBlank()) {
-                        // Metadata titles are retained in the cache; the candidate is
-                        // later decorated with the best-matching canonical title.
-                    }
                 }
 
                 bestMetadata?.let { metadata ->
@@ -1739,6 +1775,7 @@ class YouTube : MainAPI() {
                 mediaId = metadata.mediaId,
                 prequelIds = metadata.prequelIds,
                 sequelIds = metadata.sequelIds,
+                relatedMedia = metadata.relatedMedia,
                 mediaFormat = metadata.format,
                 seasonYear = metadata.seasonYear,
                 startYear = metadata.startYear,
