@@ -2567,7 +2567,7 @@ class YouTube : MainAPI() {
         val current = cachedResponses(
             "anime",
             "anime",
-            MAX_CACHED_ITEMS
+            Int.MAX_VALUE
         )
 
         val (cachedMovies, cachedPlaylists) = animeCandidatesFromCachedHome(current)
@@ -2695,7 +2695,7 @@ class YouTube : MainAPI() {
 
         putCachedResponses(
             "anime",
-            rebuilt.distinctBy { it.url }.take(MAX_CACHED_ITEMS),
+            rebuilt.distinctBy { it.url },
             30 * 60 * 1000L
         )
     }
@@ -3097,7 +3097,7 @@ class YouTube : MainAPI() {
             return newHomePageResponse(emptyList(), false)
         }
 
-        var all = cachedResponses(section, section, MAX_CACHED_ITEMS)
+        var all = cachedResponses(section, section, Int.MAX_VALUE)
         val start = (page - 1) * FAST_VISIBLE_COUNT
         var waitAttempts = 0
 
@@ -3125,12 +3125,12 @@ class YouTube : MainAPI() {
                 start >= all.size &&
                 canLoadMoreSearchResults(section)
             ) {
-                all = cachedResponses(section, section, MAX_CACHED_ITEMS)
+                all = cachedResponses(section, section, Int.MAX_VALUE)
                 if (start < all.size || !sectionBatchRunning.containsKey(section)) break
                 kotlinx.coroutines.delay(100L)
             }
 
-            all = cachedResponses(section, section, MAX_CACHED_ITEMS)
+            all = cachedResponses(section, section, Int.MAX_VALUE)
             waitAttempts++
         }
 
@@ -5014,7 +5014,7 @@ class YouTube : MainAPI() {
             }.awaitAll()
         }
 
-        val current = cachedResponses("religion", "religion", MAX_CACHED_ITEMS)
+        val current = cachedResponses("religion", "religion", Int.MAX_VALUE)
         val seenUrls = current.mapNotNull { it.url }.toMutableSet()
         val newCandidates = mutableListOf<ReligionPlaylistCandidate>()
 
