@@ -1354,6 +1354,27 @@ class YouTube : MainAPI() {
     }
 
     private fun extractAnimeSeasonNumber(value: String): Int? {
+        val ordinalMatch = Regex(
+            """(?i)\b(1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth|6th|sixth|7th|seventh|8th|eighth|9th|ninth|10th|tenth)\s+season\b"""
+        ).find(value)
+
+        val ordinalNumber = ordinalMatch?.groupValues?.getOrNull(1)?.lowercase()?.let {
+            when (it) {
+                "1st", "first" -> 1
+                "2nd", "second" -> 2
+                "3rd", "third" -> 3
+                "4th", "fourth" -> 4
+                "5th", "fifth" -> 5
+                "6th", "sixth" -> 6
+                "7th", "seventh" -> 7
+                "8th", "eighth" -> 8
+                "9th", "ninth" -> 9
+                "10th", "tenth" -> 10
+                else -> null
+            }
+        }
+        if (ordinalNumber != null) return ordinalNumber
+
         val seasonMatch = Regex(
             """(?i)\b(?:season|series|s)\s*[-:#]?\s*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b"""
         ).find(value)
@@ -1578,7 +1599,29 @@ class YouTube : MainAPI() {
     private fun animeMetadataLookupTitle(value: String): String {
         return value
             .replace(
+                Regex("""(?i)\b(1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth|6th|sixth|7th|seventh|8th|eighth|9th|ninth|10th|tenth)\s+season\b""")
+            ) { match ->
+                val number = when (match.groupValues[1].lowercase()) {
+                    "1st", "first" -> 1
+                    "2nd", "second" -> 2
+                    "3rd", "third" -> 3
+                    "4th", "fourth" -> 4
+                    "5th", "fifth" -> 5
+                    "6th", "sixth" -> 6
+                    "7th", "seventh" -> 7
+                    "8th", "eighth" -> 8
+                    "9th", "ninth" -> 9
+                    "10th", "tenth" -> 10
+                    else -> 0
+                }
+                " Season $number "
+            }
+            .replace(
                 Regex("""(?i)\b(?:hindi|english|japanese|tamil|telugu|korean|bengali|bangla|dubbed|dub|subbed|sub)\b"""),
+                " "
+            )
+            .replace(
+                Regex("""(?i)\b(?:1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth|6th|sixth|7th|seventh|8th|eighth|9th|ninth|10th|tenth)\s+season\b"""),
                 " "
             )
             .replace(
