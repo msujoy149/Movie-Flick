@@ -1845,7 +1845,10 @@ class YouTube : MainAPI() {
                                 ),
                                 seasonNumber = extractAnimeSeasonNumber(title),
                                 seriesTitle = seriesTitle,
-                                seriesKey = seriesKey
+                                seriesKey = seriesKey,
+                                uploaderUrl = item.uploaderUrl,
+                                uploaderVerified = item.isUploaderVerified,
+                                streamCount = item.streamCount
                             )
                         )
                     }
@@ -1858,8 +1861,12 @@ class YouTube : MainAPI() {
             animeSourceMovies[it.url] = it
         }
 
+        val enrichedPlaylists = enrichAnimePlaylistMetadata(
+            playlists.distinctBy { it.url }
+        )
+
         animeSourcePlaylists.clear()
-        playlists.distinctBy { it.url }.forEach {
+        enrichedPlaylists.forEach {
             animeSourcePlaylists[it.url] = it
         }
 
@@ -2121,7 +2128,10 @@ class YouTube : MainAPI() {
                                 ),
                                 seasonNumber = extractAnimeSeasonNumber(title),
                                 seriesTitle = seriesTitle,
-                                seriesKey = seriesKey
+                                seriesKey = seriesKey,
+                                uploaderUrl = item.uploaderUrl,
+                                uploaderVerified = item.isUploaderVerified,
+                                streamCount = item.streamCount
                             )
                         )
                     }
