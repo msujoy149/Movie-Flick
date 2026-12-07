@@ -1944,15 +1944,18 @@ class YouTube : MainAPI() {
         val knownPlaylistUrls = seedCandidates.map { it.url }.toMutableSet()
         val knownMediaIds = seedCandidates.mapNotNull { it.mediaId }.toMutableSet()
         var frontier = seedCandidates
+        var pendingTargets = emptyList<AnimeRelatedMedia>()
 
         repeat(ANILIST_MAX_SEASON_HOPS) {
-            val relatedTargets = frontier
-                .flatMap { it.relatedMedia }
+            val newTargets = (pendingTargets + frontier.flatMap { it.relatedMedia })
                 .filter { isAnimeSeasonFormat(it.format) }
                 .filter { it.titles.any { title -> title.isNotBlank() } }
                 .distinctBy { it.mediaId }
-                .filter { knownMediaIds.add(it.mediaId) }
-                .take(ANILIST_MAX_RELATED_MEDIA_PER_HOP)
+                .filter { it.mediaId !in knownMediaIds }
+
+            val relatedTargets = newTargets.take(ANILIST_MAX_RELATED_MEDIA_PER_HOP)
+            pendingTargets = newTargets.drop(ANILIST_MAX_RELATED_MEDIA_PER_HOP)
+            relatedTargets.forEach { knownMediaIds.add(it.mediaId) }
 
             if (relatedTargets.isEmpty()) return discovered.values.toList()
 
@@ -2070,7 +2073,11 @@ class YouTube : MainAPI() {
                 }
             }
 
-            if (newCandidates.isEmpty()) return discovered.values.toList()
+            if (newCandidates.isEmpty()) {
+                frontier = emptyList()
+                if (pendingTargets.isEmpty()) return discovered.values.toList()
+                return@repeat
+            }
 
             val enrichedNext = enrichAnimePlaylistMetadata(
                 newCandidates.distinctBy { it.url }
