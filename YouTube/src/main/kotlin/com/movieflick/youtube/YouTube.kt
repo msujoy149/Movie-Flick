@@ -1229,6 +1229,17 @@ class YouTube : MainAPI() {
         val languagePriority: Int
     )
 
+    private data class AnimeRelatedMedia(
+        val mediaId: Int,
+        val titles: List<String>,
+        val relationType: String,
+        val format: String?,
+        val seasonYear: Int?,
+        val startYear: Int?,
+        val startMonth: Int?,
+        val startDay: Int?
+    )
+
     private data class AnimePlaylistCandidate(
         val title: String,
         val url: String,
@@ -1244,6 +1255,7 @@ class YouTube : MainAPI() {
         val mediaId: Int? = null,
         val prequelIds: Set<Int> = emptySet(),
         val sequelIds: Set<Int> = emptySet(),
+        val relatedMedia: List<AnimeRelatedMedia> = emptyList(),
         val mediaFormat: String? = null,
         val seasonYear: Int? = null,
         val startYear: Int? = null,
@@ -1277,7 +1289,8 @@ class YouTube : MainAPI() {
         val startMonth: Int?,
         val startDay: Int?,
         val prequelIds: Set<Int>,
-        val sequelIds: Set<Int>
+        val sequelIds: Set<Int>,
+        val relatedMedia: List<AnimeRelatedMedia>
     )
 
     private data class AnimeSeriesPayload(
@@ -1543,7 +1556,7 @@ class YouTube : MainAPI() {
 
         val query = buildString {
             append("query(")
-            append(variableNames.joinToString(",") { "$$it: String!" })
+            append(variableNames.joinToString(",") { "\$$it: String!" })
             append("){")
             titles.indices.forEach { index ->
                 val variable = variableNames[index]
@@ -1560,7 +1573,14 @@ class YouTube : MainAPI() {
                         relations {
                           edges {
                             relationType
-                            node { id format }
+                            node {
+                            id
+                            title { english romaji native }
+                            synonyms
+                            format
+                            seasonYear
+                            startDate { year month day }
+                          }
                           }
                         }
                       }
