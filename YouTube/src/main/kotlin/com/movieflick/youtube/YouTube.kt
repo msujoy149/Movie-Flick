@@ -49,8 +49,8 @@ class YouTube : MainAPI() {
         "music_india" to "Trending Music Videos",
         "movies" to "Movies",
         "hindi_movies" to "Hindi Movies",
-        "live" to "Live",
         "anime" to "Anime",
+        "live" to "Live",
         "religion" to "Religion"
     )
 
